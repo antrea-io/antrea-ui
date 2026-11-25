@@ -18,8 +18,8 @@ import React, { useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router';
 import { Link, parsePath } from 'react-router';
 import '@antrea/ui-components';
-import { can, canViewSummary, canViewFlows, canViewOverview, GATE_TRACEFLOW_CREATE, GATE_SUPPORTBUNDLE_LIST } from '@antrea/ui-components';
-import { allowsPluginItem, type PluginSidebarEntry } from './plugins';
+import { allowsPluginItem, can, canViewSummary, canViewFlows, canViewOverview, GATE_TRACEFLOW_CREATE, GATE_SUPPORTBUNDLE_LIST } from '@antrea/ui-components';
+import type { PluginSidebarEntry } from './plugins';
 import { useAccess, useScopeUser } from './access';
 import { getLastScope, scopeSearch, subscribeLastScope } from './lastScope';
 

@@ -21,14 +21,14 @@ import {
     can, canViewSummary, canViewOverview, holdsOverviewResources, canViewFlows, holdsFlowsClusterWide,
     sessionIdentity, apiFetchAppSettings, GATE_TRACEFLOW_CREATE, GATE_SUPPORTBUNDLE_LIST, SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT,
 } from '@antrea/ui-components';
-import { isNamespaceAware } from '@antrea/ui-components';
+import { allowsPluginItem, isNamespaceAware } from '@antrea/ui-components';
 import type { NamespaceScopeResources, PluginAccessRequirement, ScopeChangeDetail, ScopeChosenDetail } from '@antrea/ui-components';
 import { Navigate, useLocation, useSearchParams } from 'react-router';
 import { getLastScope, scopeSearch, setLastScope } from './lastScope';
 import { useLogout } from './logout';
 import { bindPluginScope } from './pluginScope';
 import type { PluginScopeNavigation } from './pluginScope';
-import { allowsPluginItem, BUILTIN_LANDING_PAGE_TAB_ID, getEdgeExtraRenderers, getFlowTableColumnsProcessors } from './plugins';
+import { BUILTIN_LANDING_PAGE_TAB_ID, getEdgeExtraRenderers, getFlowTableColumnsProcessors, nodeCardRegistry } from './plugins';
 import { useAccess, useScopeUser } from './access';
 import type { LandingPageTab } from './plugins';
 import type { RootState } from './store';
@@ -300,6 +300,7 @@ function useWatchSourceAvailable(): boolean | null {
 export function FlowVisibilityPage({ view }: { view: 'list' | 'map' }) {
     const { ref } = useNamespaceScope();
     const { summary, loaded } = useAccess();
+    const nodeCardProviders = nodeCardRegistry.visible({ summary, loaded });
     const watchAvailable = useWatchSourceAvailable();
     if (watchAvailable === null) return null;
     if (!watchAvailable) {
@@ -317,6 +318,7 @@ export function FlowVisibilityPage({ view }: { view: 'list' | 'map' }) {
             <antrea-flow-visibility-page
                 ref={ref}
                 viewMode={view}
+                nodeCardProviders={nodeCardProviders}
                 edgeExtraRenderers={getEdgeExtraRenderers()}
                 flowTableColumnsProcessors={getFlowTableColumnsProcessors()}
             />

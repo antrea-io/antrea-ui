@@ -892,7 +892,8 @@ The complete [Pod Counter example](../plugins/examples/pod-counter/src/index.ts)
 uses the host's Namespace picker and counts Pods in the selected Namespace or
 across the cluster. It follows the URL, cancels obsolete requests, handles 401
 and 403 responses, keeps the picker available after a refused request, and
-explains a page with no scope. The picker judges the route's
+explains a page with no scope. It also registers a
+[Service Map node card](#service-map-node-cards). The picker judges the route's
 `requires.resources`, so the example passes it no `resources`. Its route and
 sidebar registration are:
 
@@ -995,8 +996,8 @@ deliberately. Say so in your plugin's install instructions. See
 
 ### Permission gating
 
-A route, sidebar entry or Overview tab can carry `requires`, and the host hides
-it from users who don't meet it:
+A route, sidebar entry, Overview tab or Service Map node card provider can carry
+`requires`, and the host hides it from users who don't meet it:
 
 ```js
 const adminOnly = { clusterAdmin: true };
@@ -1024,9 +1025,9 @@ shape.
   `{ anyOf: [...] }` needs one. `can()` treats an unknown verdict (incomplete
   rules) as passing, the same as for the built-in pages. It must not be empty.
 - `namespaceScope: true` declares a Namespace-aware page on a route. On a
-  sidebar entry it only applies the availability rule below. On an Overview
-  tab it also lets a Namespace picker use the tab's `resources` when the picker
-  omits its own.
+  sidebar entry or a node card provider it only applies the availability rule
+  below. On an Overview tab it also lets a Namespace picker use the tab's
+  `resources` when the picker omits its own.
 
 ```js
 // Cluster admins only.
@@ -1211,6 +1212,13 @@ The host applies `requires` as follows:
   The Angular host also skips loading the route's federation remote.
 - **Overview tabs.** A tab the user doesn't meet is left out. A `?tab=`
   that names it falls back to the built-in tab.
+- **Node card providers.** A provider the user doesn't meet is left out, so
+  cards show no rows from it. Every node's card still opens with the map's own
+  rows. Set `namespaceScope: true` for a provider that loads rows per Namespace.
+  This keeps the provider available to users who can reach a Namespace even
+  when they lack the declared permissions cluster-wide. The provider must
+  handle a 403 for the selected Namespace. Without the flag, the host checks
+  the provider's `resources` cluster-wide.
 - **Before the access summary loads**, gated items stay hidden, so an
   admin-only entry never flashes for other users.
 - **Malformed `requires`.** A malformed `requires` is logged, and the item
@@ -1345,6 +1353,7 @@ a plugin" above:
 | --- | --- | --- |
 | `registerRoute` | Router | Adds a whole new page at `route.path`, rendering `route.tag`'s custom element. |
 | `registerSidebarEntry` | Sidebar | Adds a nav entry linking to `entry.path`; nests under `entry.parentPath` if set. |
+| `registerNodeCardProvider` | Service Map node card | Adds data or links below the map's own rows on the card that opens when the user right-clicks a node, presses Enter or Space on it, or activates it with assistive technology. Multiple plugins can contribute to one card. |
 | `registerEdgeExtraRenderer` | Service map edge details card | Called with an `EdgeSelection` on each selection change; return `null` to render nothing. |
 | `registerFlowTableColumnsProcessor` | Flow list table | Plugin-added columns aren't sortable — only built-in columns carry the sort key. |
 | `registerLandingPageTab` | Overview landing page | Adds a tab rendering `tab.tag`'s custom element. `tab.id` must not be `traffic-inventory` or another plugin's id. |
@@ -1357,6 +1366,57 @@ for how the registered functions are consumed. `@antrea/ui-plugin-sdk` only
 re-exports types from `@antrea/ui-components` (a peer dependency,
 types-only — nothing from it ends up in your plugin's bundle) so the shapes
 stay in sync with what the host actually expects.
+
+### Service Map node cards
+
+Every Service Map node has a card. Right-click the node, or focus it and
+press Enter or Space, to open it. Assistive technology can activate the node
+as a button. Touch devices that send no context-menu event on long-press,
+such as iOS and iPadOS Safari, cannot open a card. A divider follows the card's
+heading, which names the node. A folded Namespace's card then shows its internal
+traffic, a withheld Namespace's shows why its workloads are not shown, and an
+External or Undisclosed node's shows what it stands for. A workload or Service
+has no such row. Next comes a summary of all the node's traffic with other
+nodes, including edges the busiest-edges limit does not draw. Rows from node
+card providers follow below another divider.
+
+Register the provider in the plugin's manifest `entry`. The
+[pod-counter example](../plugins/examples/pod-counter/src/index.ts) adds a Pod
+count to the cards of folded Namespaces and of workload or Service nodes with
+a disclosed Namespace. The plugin uses the Kubernetes API to count Pods in
+the selected Namespace. If the API returns a 403, the card displays the
+permission error. After a successful count it also links to the cluster counter
+when the user's access summary allows listing Pods cluster-wide or the verdict
+is unknown. The link requires both the access API and Namespace scope support.
+On hosts missing either, the card shows only the Namespace count.
+
+Give each provider a plugin-qualified `id`. The host applies its optional
+`requires` as described in [Permission gating](#permission-gating).
+The host calls `getItems(node, signal, reportSessionExpired)` each time a card
+opens, for every node. If the Antrea UI API returns a 401, call
+`reportSessionExpired()` so the host sends the user back to sign in.
+Return an array or a promise of an array containing any combination of these
+rows:
+
+```ts
+type NodeCardItem =
+    | { kind: 'value'; label: string; value: string }
+    | { kind: 'link'; label: string; href: string };
+```
+
+Return an empty array to contribute nothing. Return it synchronously for a
+node the provider does not cover: while any provider's promise is pending, the
+card shows "Loading…" below the rows it has. A promise that rejects
+contributes nothing. Pass the supplied `AbortSignal` to any fetch so closing
+the card or switching nodes cancels the request. Links can be relative to the
+document base or absolute HTTP(S) URLs.
+
+The SDK exports `NodeSelection` as a discriminated union. A workload has its
+display `label` and, when known, `namespace`. A destination-only Service has
+a `name` and `namespace`. A folded `namespace` aggregate exposes its Namespace
+name. A collapsed `undisclosedNamespace` has only the disclosed Namespace name.
+For `external` and `undisclosed`, only the kind is provided. Workload labels can
+group several Pods or fall back to an address.
 
 ## Trying it locally
 
@@ -1447,8 +1507,8 @@ actual Kind cluster rather than a standalone container.
 ## Future work
 
 * **More extension points.** `@antrea/ui-plugin-sdk` (see "Extending an
-  existing page" above) currently only covers the service map's edge
-  details card, the flow list table, and the Overview landing page's tabs
+  existing page" above) currently covers the Service Map's node and edge
+  details cards, the flow list table, and the Overview landing page's tabs
   (`registerLandingPageTab`). Other built-in pages (Summary, Traceflow)
   don't expose any extension points yet — adding one means the
   same shape: a new registration function in the SDK, a registry entry in

@@ -31,6 +31,12 @@ jobs:
     - run: yarn workspace @antrea/ui-plugin-sdk run build
     - run: yarn workspace antrea-ui run lint
     - run: yarn workspace antrea-ui run test
+    # pod-counter is not a workspace: it depends on the built SDK through a file: path.
+    - name: Test pod-counter example plugin
+      working-directory: plugins/examples/pod-counter
+      run: |
+        npm ci
+        npm test
 
   ui-components:
     name: Run antrea-ui-components checks
