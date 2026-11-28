@@ -148,10 +148,14 @@ supportBundle:
   # hold one bundle at a time). An `https` source's certificate is verified against the system trust
   # store, unless the entry sets either `caData`, a PEM bundle, or `caConfigMap`, a ConfigMap in the
   # release namespace that holds one: `name`, plus `key` (ca.crt by default). You create that
-  # ConfigMap yourself; it is read once at startup. Every source is called as antrea-ui-admin,
-  # whoever requested the bundle: an `https` source receives a short-lived token for antrea-ui-admin
-  # whose audience is supportbundle.ui.antrea.io/<name>, so only point it at a service you trust. An
-  # `apiServer` source needs antrea-ui-admin to be granted access to it (see docs/plugins.md).
+  # ConfigMap yourself; it may be created after the backend starts. The backend reads the mounted
+  # file at each collection from that source. A new or rotated CA takes effect without a restart
+  # once the kubelet refreshes the mount (typically within a minute or two). Until a first valid CA
+  # is mounted, only that source fails. Deleting the ConfigMap keeps the last valid CA in use.
+  # Every source is called as antrea-ui-admin, whoever requested the bundle: an `https` source
+  # receives a short-lived token for antrea-ui-admin whose audience is
+  # supportbundle.ui.antrea.io/<name>, so only point it at a service you trust. An `apiServer` source
+  # needs antrea-ui-admin to be granted access to it (see docs/plugins.md).
   extraSources: []
   # - name: foo
   #   https:

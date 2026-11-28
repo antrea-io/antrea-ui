@@ -219,7 +219,10 @@ type SupportBundleHTTPSSource struct {
 	// CAFile is set, the system trust store is used.
 	CAData string
 	// CAFile is the path, inside the backend container, to a PEM bundle used like CAData. It is
-	// read once at startup. At most one of CAData and CAFile may be set.
+	// read at the start of each collection from this source. A missing file or one with no valid
+	// PEM certificate fails only this source until a valid one appears. Once read, the last valid
+	// bundle stays in use while the file is missing or invalid. At most one of CAData and CAFile
+	// may be set.
 	CAFile string
 	// ServerName overrides the name used to verify the server certificate.
 	ServerName string

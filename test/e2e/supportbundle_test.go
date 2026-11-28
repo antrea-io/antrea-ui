@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +32,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	apisv1 "antrea.io/antrea-ui/apis/v1"
@@ -121,6 +125,44 @@ func sourceBundles(ctx context.Context) ([]apisv1.SourceBundle, error) {
 	return list.Items, nil
 }
 
+func collectSupportBundle(t *testing.T, token string) apisv1.SupportBundle {
+	t.Helper()
+	resp, body := supportBundleRequest(t.Context(), t, token, "POST", "api/v1/supportbundle", nil)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	var bundle apisv1.SupportBundle
+	require.NoError(t, json.Unmarshal(body, &bundle))
+	require.NoError(t, wait.PollUntilContextTimeout(t.Context(), time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+		resp, data := supportBundleRequest(ctx, t, token, "GET", "api/v1/supportbundle/"+bundle.ID+"/status", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		require.NoError(t, json.Unmarshal(data, &bundle))
+		return bundle.Status != apisv1.SupportBundleStatusCollecting, nil
+	}))
+	require.Equal(t, apisv1.SupportBundleStatusCollected, bundle.Status, bundle.Error)
+	resp, body = supportBundleRequest(t.Context(), t, token, "DELETE", "api/v1/supportbundle/"+bundle.ID, nil)
+	require.Less(t, resp.StatusCode, 300, string(body))
+	return bundle
+}
+
+func runSupportBundleFixture(t *testing.T, command string) {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "../../ci/e2e-supportbundle.sh", command).CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+func requireHTTPSSourceCollected(t *testing.T, token string) {
+	t.Helper()
+	var last apisv1.SupportBundle
+	require.NoError(t, wait.PollUntilContextTimeout(t.Context(), 5*time.Second, 3*time.Minute, true, func(context.Context) (bool, error) {
+		last = collectSupportBundle(t, token)
+		for _, source := range last.Sources {
+			if source.Name == extraSourceName {
+				return source.Status == apisv1.SupportBundleStatusCollected, nil
+			}
+		}
+		return false, nil
+	}), "HTTPS source never collected: %+v", last.Sources)
+}
+
 // TestSupportBundle collects a support bundle from both kinds of secondary source, served by
 // test/e2e/supportbundle-source: an APIService declared by a plugin, and an HTTPS extra source. The
 // bundle is requested by a ServiceAccount that only holds the support bundle grant. Each source
@@ -156,6 +198,38 @@ func TestSupportBundle(t *testing.T) {
 		[]rbacv1.PolicyRule{{APIGroups: []string{"ui.antrea.io"}, Resources: []string{"supportbundles"}, Verbs: []string{"create", "get", "list", "delete"}}},
 		rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: requesterSAName, Namespace: ns},
 	)
+
+	backendBefore, err := getAntreaUIPod(ctx)
+	require.NoError(t, err)
+	adminToken, err := GetAccessToken(ctx, host)
+	require.NoError(t, err)
+	// Record publication on the Pod before publishing, so an interrupted run cannot
+	// mistake a Pod that has loaded a CA for one that started without it.
+	const publishedAnnotation = "e2e.antrea.io/supportbundle-ca-published"
+	err = k8sClient.CoreV1().ConfigMaps(antreaNamespace).Delete(ctx, "antrea-ui-e2e-supportbundle-ca", metav1.DeleteOptions{})
+	caUnpublished := apierrors.IsNotFound(err)
+	if !caUnpublished {
+		require.NoError(t, err)
+	}
+	if caUnpublished && backendBefore.Annotations[publishedAnnotation] == "" {
+		missing := collectSupportBundle(t, adminToken)
+		var found bool
+		for _, source := range missing.Sources {
+			if source.Name == extraSourceName {
+				found = true
+				assert.Equal(t, apisv1.SupportBundleStatusFailed, source.Status)
+				assert.Contains(t, source.Error, "CA not available: caFile /app/supportbundle-ca/0/ca.crt")
+			} else {
+				assert.Equal(t, apisv1.SupportBundleStatusCollected, source.Status, "%s: %s", source.Name, source.Error)
+			}
+		}
+		require.True(t, found)
+	}
+	_, err = k8sClient.CoreV1().Pods(antreaNamespace).Patch(ctx, backendBefore.Name, types.MergePatchType,
+		[]byte(`{"metadata":{"annotations":{"`+publishedAnnotation+`":"true"}}}`), metav1.PatchOptions{})
+	require.NoError(t, err)
+	runSupportBundleFixture(t, "publish-ca")
+	requireHTTPSSourceCollected(t, adminToken)
 
 	// Retried on 403, until the binding has propagated, and on transient errors.
 	var resp *http.Response
@@ -248,5 +322,22 @@ func TestSupportBundle(t *testing.T) {
 		require.Less(t, resp.StatusCode, 300, string(body))
 		resp, _ = supportBundleRequest(ctx, t, token, "GET", statusPath, nil)
 		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+	})
+	t.Run("rotated CA without backend restart", func(t *testing.T) {
+		runSupportBundleFixture(t, "rotate-ca")
+		requireHTTPSSourceCollected(t, adminToken)
+		backendAfter, err := k8sClient.CoreV1().Pods(antreaNamespace).Get(ctx, backendBefore.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, backendBefore.UID, backendAfter.UID)
+		for _, before := range backendBefore.Status.ContainerStatuses {
+			if before.Name != "backend" {
+				continue
+			}
+			for _, after := range backendAfter.Status.ContainerStatuses {
+				if after.Name == "backend" {
+					assert.Equal(t, before.RestartCount, after.RestartCount)
+				}
+			}
+		}
 	})
 }

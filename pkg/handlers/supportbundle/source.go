@@ -15,6 +15,7 @@
 package supportbundle
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -22,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sync"
 
 	"github.com/go-logr/logr"
 	"k8s.io/client-go/transport"
@@ -134,8 +136,14 @@ func (s *apiServerSource) connect(r requester) *sourceConn {
 type httpsSource struct {
 	sourceName string
 	base       *url.URL
-	transport  *http.Transport
 	tokens     TokenSource
+	logger     logr.Logger
+	caFile     string
+	// mutex protects the last valid file contents and their transport. Each collection
+	// keeps its own transport even if a later collection loads a new CA.
+	mutex     sync.Mutex
+	caPEM     []byte
+	transport *http.Transport
 }
 
 // newHTTPSSource builds an operator-configured source reached by URL. tokens mints the
@@ -149,17 +157,10 @@ func newHTTPSSource(logger logr.Logger, name string, cfg *serverconfig.SupportBu
 		MinVersion: tls.VersionTLS12,
 		ServerName: cfg.ServerName,
 	}
-	if cfg.CAData != "" || cfg.CAFile != "" {
-		caData, caSource := []byte(cfg.CAData), "caData"
-		if cfg.CAFile != "" {
-			caSource = "caFile " + cfg.CAFile
-			if caData, err = os.ReadFile(cfg.CAFile); err != nil {
-				return nil, fmt.Errorf("failed to read caFile: %w", err)
-			}
-		}
+	if cfg.CAData != "" {
 		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(caData) {
-			return nil, fmt.Errorf("%s holds no valid PEM certificate", caSource)
+		if !pool.AppendCertsFromPEM([]byte(cfg.CAData)) {
+			return nil, fmt.Errorf("caData holds no valid PEM certificate")
 		}
 		tlsConfig.RootCAs = pool
 	}
@@ -174,6 +175,8 @@ func newHTTPSSource(logger logr.Logger, name string, cfg *serverconfig.SupportBu
 		base:       base,
 		transport:  t,
 		tokens:     tokens,
+		logger:     logger,
+		caFile:     cfg.CAFile,
 	}, nil
 }
 
@@ -181,8 +184,14 @@ func (s *httpsSource) name() string { return s.sourceName }
 func (s *httpsSource) kind() string { return apisv1.SupportBundleSourceKindExtra }
 
 func (s *httpsSource) connect(r requester) *sourceConn {
+	var rt http.RoundTripper
+	if s.caFile != "" {
+		rt = s.caFileTransport()
+	} else {
+		rt = s.transport
+	}
 	return &sourceConn{
-		client: newNoRedirectClient(s.transport),
+		client: newNoRedirectClient(rt),
 		base:   s.base,
 		authorize: func(ctx context.Context, req *http.Request) error {
 			// Asked for before every request, never once per collection: a collection can
@@ -197,4 +206,43 @@ func (s *httpsSource) connect(r requester) *sourceConn {
 			return nil
 		},
 	}
+}
+
+// caFileTransport reads the mounted CA once for this collection. A missing or invalid
+// replacement leaves the last valid CA in use while the publisher repairs the file.
+func (s *httpsSource) caFileTransport() http.RoundTripper {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	caPEM, err := os.ReadFile(s.caFile)
+	if err == nil {
+		if bytes.Equal(caPEM, s.caPEM) && len(s.caPEM) != 0 {
+			return s.transport
+		}
+		pool := x509.NewCertPool()
+		if pool.AppendCertsFromPEM(caPEM) {
+			t := s.transport.Clone()
+			t.TLSClientConfig.RootCAs = pool
+			previous := s.transport
+			s.caPEM, s.transport = caPEM, t
+			previous.CloseIdleConnections()
+			s.logger.Info("Loaded support bundle source CA", "source", s.sourceName, "caFile", s.caFile)
+			return t
+		}
+		err = fmt.Errorf("file holds no valid PEM certificate")
+	}
+	if len(s.caPEM) != 0 {
+		s.logger.Error(err, "Failed to load support bundle source CA, keeping the last valid CA", "source", s.sourceName, "caFile", s.caFile)
+		return s.transport
+	}
+	return &unavailableCATransport{err: fmt.Errorf("CA not available: caFile %s: %w", s.caFile, err)}
+}
+
+// unavailableCATransport isolates a source without a valid CA from the rest of the bundle.
+type unavailableCATransport struct {
+	err error
+}
+
+func (t *unavailableCATransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, t.err
 }
