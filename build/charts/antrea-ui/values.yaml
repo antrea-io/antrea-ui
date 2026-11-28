@@ -146,12 +146,15 @@ supportBundle:
   # `insecureSkipVerify`), plus an optional `maxConcurrent`: how many collections may be outstanding
   # against that one source at once (0, the default, means no limit; 1 for a source that can only
   # hold one bundle at a time). An `https` source's certificate is verified against the system trust
-  # store, unless the entry sets either `caData`, a PEM bundle, or `caConfigMap`, a ConfigMap in the
-  # release namespace that holds one: `name`, plus `key` (ca.crt by default). You create that
-  # ConfigMap yourself; it is read once at startup. Every source is called as antrea-ui-admin,
-  # whoever requested the bundle: an `https` source receives a short-lived token for antrea-ui-admin
-  # whose audience is supportbundle.ui.antrea.io/<name>, so only point it at a service you trust. An
-  # `apiServer` source needs antrea-ui-admin to be granted access to it (see docs/plugins.md).
+  # store, unless the entry sets either `caData`, a PEM bundle, or `caConfigMap`, a ConfigMap that
+  # holds one: `name`, plus `key` (ca.crt by default). You create that ConfigMap yourself.
+  # When `namespace` is set, the backend watches the ConfigMap there through the API (the chart
+  # grants it get, list and watch on that one ConfigMap) and picks up a rotated CA without a restart;
+  # without it, the ConfigMap must be in the release namespace and is mounted and read once at startup.
+  # Every source is called as antrea-ui-admin, whoever requested the bundle: an `https` source
+  # receives a short-lived token for antrea-ui-admin whose audience is
+  # supportbundle.ui.antrea.io/<name>, so only point it at a service you trust. An `apiServer` source
+  # needs antrea-ui-admin to be granted access to it (see docs/plugins.md).
   extraSources: []
   # - name: foo
   #   https:

@@ -21,6 +21,9 @@ spec:
         {{- end }}
       annotations:
         kubectl.kubernetes.io/default-container: frontend
+        # The backend reads server.conf (a subPath mount, never refreshed) only at startup: roll the Pod
+        # when the rendered configuration changes.
+        checksum/backend-config: {{ include "antrea-ui.backend.conf" . | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -127,8 +130,8 @@ spec:
             - name: supportbundles
               mountPath: /var/run/antrea-ui/supportbundles
             {{- /* A directory rather than a subPath, as for the plugin keys below. */}}
-            {{- range $i, $source := .Values.supportBundle.extraSources }}
-            {{- if dig "caConfigMap" nil ($source.https | default dict) }}
+            {{- range $i, $source := include "antrea-ui.supportBundleExtraSourceList" . | fromYamlArray }}
+            {{- if and (dig "caConfigMap" nil ($source.https | default dict)) (not (dig "caConfigMap" "namespace" "" ($source.https | default dict))) }}
             - name: supportbundle-ca-{{ $i }}
               mountPath: {{ include "antrea-ui.supportBundleCADir" $i }}
               readOnly: true
@@ -181,12 +184,14 @@ spec:
             sizeLimit: {{ add (int64 .Values.supportBundle.maxTotalBytes) (div (int64 .Values.supportBundle.maxTotalBytes) 10) }}
         {{- /* Not created by this chart, and optional, as for the plugin keys below. Volumes are
         named by index for the same reason. */}}
-        {{- range $i, $source := .Values.supportBundle.extraSources }}
+        {{- range $i, $source := include "antrea-ui.supportBundleExtraSourceList" . | fromYamlArray }}
         {{- with dig "caConfigMap" nil ($source.https | default dict) }}
+        {{- if not .namespace }}
         - name: supportbundle-ca-{{ $i }}
           configMap:
             name: {{ .name | quote }}
             optional: true
+        {{- end }}
         {{- end }}
         {{- end }}
         {{- end }}

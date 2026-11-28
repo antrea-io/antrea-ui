@@ -13,7 +13,9 @@ protocol](#the-source-protocol).
 Bundles are short-lived by design:
 
 - they are lost when the Pod is replaced (e.g. by `helm upgrade`), since the
-  `emptyDir` goes with it. They survive a restart of the backend container:
+  `emptyDir` goes with it. The chart hashes the rendered backend configuration
+  in `checksum/backend-config`: a configuration change replaces the Pod and
+  drops its stored bundles. They survive a restart of the backend container:
   each bundle's metadata is stored next to it, and reloaded at startup. A
   bundle that was still being collected is then reported as failed;
 - they expire 6 hours after they are requested (`supportBundle.ttl`);
@@ -161,6 +163,7 @@ supportBundle:
           -----BEGIN CERTIFICATE-----
           ...
         # caConfigMap:          # or the CA from a ConfigMap, instead of caData
+        #   namespace: foo-ns   # optional; watches the CA through the API
         #   name: foo-ca
         #   key: ca.crt         # optional; ca.crt by default
         serverName: ""          # optional
@@ -172,12 +175,19 @@ supportBundle:
 ```
 
 Exactly one of `https` and `apiServer` must be set. An `https` source may set at
-most one of `caData` and `caConfigMap`. `caConfigMap` selects a ConfigMap in the
-release namespace, which you create, e.g. with `kubectl create configmap foo-ca
--n <release-namespace> --from-file=ca.crt`. The chart mounts it into the backend
-container, which reads it once at startup: a missing ConfigMap or key, or a key
-with no valid PEM certificate, fails the backend's startup, and a CA that
-changes afterwards only takes effect once the backend restarts.
+most one of `caData` and `caConfigMap`. You create the ConfigMap yourself,
+with `name` and an optional `key` (`ca.crt` by default). When
+`caConfigMap.namespace` is set, the backend watches that ConfigMap through the
+Kubernetes API. The chart grants get, list and watch on that one ConfigMap in
+its namespace. A rotated CA takes effect without a backend restart; until the
+first valid CA is loaded, only collections from that source fail. An invalid
+replacement leaves the last valid CA in use. This mode cannot be combined with
+`insecureSkipVerify`.
+
+Without `namespace`, the ConfigMap must be in the release namespace. The chart
+mounts it into the backend container, which reads it once at startup: a missing
+ConfigMap or key, or a key with no valid PEM certificate, fails the backend's
+startup. Later CA changes require a backend restart.
 `insecureSkipVerify` is for development only, and logs a warning at startup. As
 for a plugin's source, `antrea-ui-admin` must be granted access to an
 `apiServer` source, through an aggregated ClusterRole (see

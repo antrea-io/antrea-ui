@@ -27,6 +27,8 @@
 #   ci/e2e-supportbundle.sh build              # build the source's image
 #   ci/e2e-supportbundle.sh configure-cluster  # run BEFORE installing Antrea UI
 #   ci/e2e-supportbundle.sh values-file        # print the chart values file to install with
+#   ci/e2e-supportbundle.sh publish-ca         # publish after observing the missing CA
+#   ci/e2e-supportbundle.sh rotate-ca          # rotate the source certificate and watched CA
 #   ci/e2e-supportbundle.sh clean
 
 set -eo pipefail
@@ -50,10 +52,6 @@ VERSION="v1alpha1"
 # Matches extraSourceName in test/e2e/supportbundle_test.go. The source's default
 # --https-audience, supportbundle.ui.antrea.io/e2e-https, is derived from it.
 EXTRA_SOURCE_NAME="e2e-https"
-# The namespace Antrea UI is installed into, where the extra source's CA ConfigMap has to be (the
-# backend Pod can only mount ConfigMaps from its own namespace). Overridable so this works against
-# a non-default install.
-RELEASE_NAMESPACE="${RELEASE_NAMESPACE:-kube-system}"
 CA_CONFIGMAP="antrea-ui-e2e-supportbundle-ca"
 
 function log() {
@@ -181,11 +179,6 @@ EOF
 
     e2e_wait_for_apiservice "${NAMESPACE}" "${NAME}" "${VERSION}.${GROUP}"
 
-    log "Publishing the CA as ConfigMap ${CA_CONFIGMAP} in ${RELEASE_NAMESPACE}"
-    kubectl create configmap "${CA_CONFIGMAP}" --namespace "${RELEASE_NAMESPACE}" \
-        --from-file=ca.crt="${WORK_DIR}/ca.crt" \
-        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-
     log "Writing ${VALUES_FILE}"
     {
         echo "supportBundle:"
@@ -194,8 +187,32 @@ EOF
         echo "      https:"
         echo "        url: https://${SERVICE_HOSTNAME}/api/v1"
         echo "        caConfigMap:"
+        echo "          namespace: ${NAMESPACE}"
         echo "          name: ${CA_CONFIGMAP}"
     } > "${VALUES_FILE}"
+}
+
+# Keep the CA absent until the test has observed an isolated source failure.
+function publish_ca() {
+    log "Publishing the CA as ConfigMap ${CA_CONFIGMAP} in ${NAMESPACE}"
+    kubectl create configmap "${CA_CONFIGMAP}" --namespace "${NAMESPACE}" \
+        --from-file=ca.crt="${WORK_DIR}/ca.crt" \
+        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+}
+
+function rotate_ca() {
+    e2e_generate_ca_and_cert "${WORK_DIR}" "antrea-ui-e2e-supportbundle-ca" "${SERVICE_HOSTNAME}"
+    kubectl create secret tls "${NAME}-tls" --namespace "${NAMESPACE}" \
+        --cert="${WORK_DIR}/tls.crt" --key="${WORK_DIR}/tls.key" \
+        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    local ca_bundle
+    ca_bundle=$(base64 < "${WORK_DIR}/ca.crt" | tr -d '\n')
+    kubectl patch apiservice "${VERSION}.${GROUP}" --type=merge \
+        -p "{\"spec\":{\"caBundle\":\"${ca_bundle}\"}}"
+    # The fixture server reads its certificate at startup. Only the source restarts.
+    kubectl rollout restart --namespace "${NAMESPACE}" "deployment/${NAME}"
+    e2e_wait_for_apiservice "${NAMESPACE}" "${NAME}" "${VERSION}.${GROUP}"
+    publish_ca
 }
 
 function values_file() {
@@ -207,7 +224,7 @@ function clean() {
     kubectl delete apiservice "${VERSION}.${GROUP}" --ignore-not-found
     kubectl delete clusterrolebinding "antrea-ui-e2e-${NAME}-auth-delegator" --ignore-not-found
     kubectl delete clusterrole antrea-ui-e2e-supportbundle-source --ignore-not-found
-    kubectl delete configmap "${CA_CONFIGMAP}" --namespace "${RELEASE_NAMESPACE}" --ignore-not-found
+    kubectl delete configmap "${CA_CONFIGMAP}" --namespace "${NAMESPACE}" --ignore-not-found
     kubectl delete namespace "${NAMESPACE}" --ignore-not-found
     rm -rf "${WORK_DIR}"
 }
@@ -218,9 +235,11 @@ case "${1:-}" in
     build) build ;;
     configure-cluster) configure_cluster ;;
     values-file) values_file ;;
+    publish-ca) publish_ca ;;
+    rotate-ca) rotate_ca ;;
     clean) clean ;;
     *)
-        echo "Usage: $0 {build|configure-cluster|values-file|clean}" >&2
+        echo "Usage: $0 {build|configure-cluster|values-file|publish-ca|rotate-ca|clean}" >&2
         exit 1
         ;;
 esac

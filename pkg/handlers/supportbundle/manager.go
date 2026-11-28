@@ -32,6 +32,7 @@ import (
 	"uuid"
 
 	"github.com/go-logr/logr"
+	"k8s.io/client-go/kubernetes"
 
 	apisv1 "antrea.io/antrea-ui/apis/v1"
 	serverconfig "antrea.io/antrea-ui/pkg/config/server"
@@ -48,6 +49,8 @@ const (
 type Options struct {
 	Logger logr.Logger
 	Config *serverconfig.SupportBundleConfig
+	// Client watches the CA ConfigMaps of HTTPS sources.
+	Client kubernetes.Interface
 	// Backend configures the collection of antrea-ui's own diagnostics.
 	Backend BackendOptions
 	// APIServerURL is the base URL of the Kubernetes apiserver, which apiServer sources are
@@ -130,7 +133,7 @@ func NewManager(o Options) (Manager, error) {
 			if o.NewAdminTokenSource == nil {
 				return nil, fmt.Errorf("support bundle source %q is reached by URL, but no admin token source is configured", cfg.Name)
 			}
-			s, err := newHTTPSSource(o.Logger, cfg.Name, cfg.HTTPS, o.NewAdminTokenSource(tokenAudiencePrefix+cfg.Name))
+			s, err := newHTTPSSource(o.Logger, cfg.Name, cfg.HTTPS, o.NewAdminTokenSource(tokenAudiencePrefix+cfg.Name), o.Client)
 			if err != nil {
 				return nil, fmt.Errorf("invalid support bundle source %q: %w", cfg.Name, err)
 			}
@@ -378,6 +381,12 @@ func (m *manager) Run(stopCh <-chan struct{}) {
 	// A collection cut short by a graceful shutdown is recorded the same way as one cut short by a
 	// crash.
 	defer m.cancel(errors.New(errInterrupted))
+	for _, extra := range m.extraSources {
+		if s, ok := extra.source.(*httpsSource); ok && s.controller != nil {
+			go s.runCAController(m.ctx)
+		}
+	}
+
 	ticker := time.NewTicker(gcInterval)
 	defer ticker.Stop()
 	for {

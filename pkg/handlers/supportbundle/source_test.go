@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -30,12 +31,20 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
+	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/go-logr/logr/testr"
+	"github.com/madflojo/testcerts"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 
 	apisv1 "antrea.io/antrea-ui/apis/v1"
 	serverconfig "antrea.io/antrea-ui/pkg/config/server"
@@ -244,13 +253,13 @@ func TestHTTPSSourceVerifiesServerCertificate(t *testing.T) {
 	srv, received := newTLSSourceServer(t)
 	config := httpsConfig(srv)
 	config.CAData = ""
-	s, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
+	s, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"), nil)
 	require.NoError(t, err)
 	assert.ErrorContains(t, createOnce(t, s), "certificate")
 	assert.Empty(t, received())
 
 	config.InsecureSkipVerify = true
-	s, err = newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
+	s, err = newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"), nil)
 	require.NoError(t, err)
 	require.NoError(t, createOnce(t, s))
 	assert.Len(t, received(), 1)
@@ -263,14 +272,14 @@ func TestHTTPSSourceCAFile(t *testing.T) {
 	config := httpsConfig(srv)
 	config.CAData = ""
 	config.CAFile = caFile
-	s, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
+	s, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"), nil)
 	require.NoError(t, err)
 	require.NoError(t, createOnce(t, s))
 	assert.Len(t, received(), 1)
 
 	t.Run("missing file", func(t *testing.T) {
 		config.CAFile = filepath.Join(t.TempDir(), "ca.crt")
-		_, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
+		_, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"), nil)
 		assert.ErrorContains(t, err, "failed to read caFile")
 	})
 
@@ -278,7 +287,7 @@ func TestHTTPSSourceCAFile(t *testing.T) {
 	t.Run("empty file", func(t *testing.T) {
 		config.CAFile = filepath.Join(t.TempDir(), "ca.crt")
 		require.NoError(t, os.WriteFile(config.CAFile, nil, 0o600))
-		_, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
+		_, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"), nil)
 		assert.ErrorContains(t, err, "holds no valid PEM certificate")
 	})
 }
@@ -288,7 +297,7 @@ func TestHTTPSSourceServerName(t *testing.T) {
 	config := httpsConfig(srv)
 	// The httptest certificate is valid for example.com as well as for 127.0.0.1.
 	config.ServerName = "example.com"
-	s, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
+	s, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"), nil)
 	require.NoError(t, err)
 	require.NoError(t, createOnce(t, s))
 	require.Len(t, received(), 1)
@@ -309,11 +318,131 @@ func TestHTTPSSourceDownloadIsNotDecompressed(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	s, err := newHTTPSSource(testr.New(t), "foo", httpsConfig(srv), newFakeTokenSource("foo"))
+	s, err := newHTTPSSource(testr.New(t), "foo", httpsConfig(srv), newFakeTokenSource("foo"), nil)
 	require.NoError(t, err)
 	p := &protocolClient{conn: s.connect(testCollection), maxBytes: 1024}
 	var downloaded bytes.Buffer
 	_, err = p.download(t.Context(), "remote-1", &downloaded)
 	require.NoError(t, err)
 	assert.Equal(t, compressed.Bytes(), downloaded.Bytes())
+}
+
+// Real TLS and the CA controller use the wall clock, as the flowstream watcher tests do.
+func TestHTTPSSourceWatchesCAConfigMap(t *testing.T) {
+	const namespace, name, key = "sources", "source-ca", "custom.crt"
+	client := fake.NewSimpleClientset()
+	var certificate atomic.Pointer[tls.Certificate]
+	newCertificate := func() string {
+		certPEM, keyPEM, err := testcerts.GenerateCerts("localhost")
+		require.NoError(t, err)
+		cert, err := tls.X509KeyPair(certPEM, keyPEM)
+		require.NoError(t, err)
+		certificate.Store(&cert)
+		return string(certPEM)
+	}
+	ca := newCertificate()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+		}
+		_ = json.NewEncoder(w).Encode(sourceBundle("remote-1", apisv1.SupportBundleStatusCollected, ""))
+	}))
+	srv.TLS = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return certificate.Load(), nil }}
+	srv.StartTLS()
+	defer srv.Close()
+	cfg := testConfig(t)
+	cfg.ExtraSources = []serverconfig.SupportBundleExtraSource{{Name: "foo", HTTPS: &serverconfig.SupportBundleHTTPSSource{
+		URL: srv.URL + "/api/v1", ServerName: "localhost",
+		CAConfigMap: &serverconfig.SupportBundleCAConfigMap{Namespace: namespace, Name: name, Key: key},
+	}}}
+	mi, err := NewManager(Options{Logger: testr.New(t), Config: cfg, Client: client, NewAdminTokenSource: newFakeTokenSource})
+	require.NoError(t, err, "an absent CA must not prevent backend startup")
+	m := mi.(*manager)
+	s := m.extraSources[0].source.(*httpsSource)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() { defer close(done); m.Run(stop) }()
+	defer func() { close(stop); <-done }()
+
+	// This connection predates publication and must use the new transport for every call.
+	p := &protocolClient{conn: s.connect(testCollection), maxBytes: 1024}
+	_, _, err = p.create(t.Context(), &apisv1.SupportBundleRequest{})
+	require.ErrorContains(t, err, "CA not loaded: ConfigMap sources/source-ca")
+	publish := func(ca string) {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Data: map[string]string{key: ca}}
+		cms := client.CoreV1().ConfigMaps(namespace)
+		if _, err := cms.Get(t.Context(), name, metav1.GetOptions{}); err != nil {
+			_, err = cms.Create(t.Context(), cm, metav1.CreateOptions{})
+			require.NoError(t, err)
+		} else {
+			_, err = cms.Update(t.Context(), cm, metav1.UpdateOptions{})
+			require.NoError(t, err)
+		}
+	}
+	publish(ca)
+	require.Eventually(t, func() bool { return s.transport.current.Load() != nil }, 5*time.Second, 10*time.Millisecond)
+	_, _, err = p.create(t.Context(), &apisv1.SupportBundleRequest{})
+	require.NoError(t, err)
+	first := s.transport.current.Load()
+	oldCert := certificate.Load()
+	publish(newCertificate())
+	require.Eventually(t, func() bool { return s.transport.current.Load() != first }, 5*time.Second, 10*time.Millisecond)
+	_, _, err = p.status(t.Context(), "remote-1")
+	require.NoError(t, err, "polls of a running collection must follow the rotated CA")
+	second := s.transport.current.Load()
+	publish("invalid PEM")
+	assert.Never(t, func() bool { return s.transport.current.Load() != second }, 500*time.Millisecond, 10*time.Millisecond)
+	_, _, err = p.status(t.Context(), "remote-1")
+	require.NoError(t, err, "an invalid replacement must keep the last valid CA")
+
+	certificate.Store(oldCert)
+	second.CloseIdleConnections()
+	_, _, err = p.status(t.Context(), "remote-1")
+	require.ErrorContains(t, err, "certificate", "the old CA must no longer be trusted")
+}
+
+func TestHTTPSSourceLogsUntilCALoaded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var logs []string
+		captured := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]string(nil), logs...)
+		}
+		s := &httpsSource{logger: funcr.New(func(_, args string) {
+			mu.Lock()
+			defer mu.Unlock()
+			logs = append(logs, args)
+		}, funcr.Options{})}
+		s.transport.namespace, s.transport.configMap = "sources", "source-ca"
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go s.waitForCA(ctx)
+		time.Sleep(29 * time.Second)
+		synctest.Wait()
+		require.Empty(t, captured())
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Len(t, captured(), 1)
+		assert.Contains(t, captured()[0], "sources")
+		assert.Contains(t, captured()[0], "source-ca")
+		assert.Contains(t, captured()[0], "get, list and watch")
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		require.Len(t, captured(), 2)
+		s.transport.current.Store(&http.Transport{})
+		time.Sleep(60 * time.Second)
+		synctest.Wait()
+		assert.Len(t, captured(), 2)
+	})
+}
+
+func TestHTTPSSourceCAConfigMapRequiresClient(t *testing.T) {
+	cfg := &serverconfig.SupportBundleHTTPSSource{URL: "https://foo", CAConfigMap: &serverconfig.SupportBundleCAConfigMap{Namespace: "sources", Name: "source-ca", Key: "ca.crt"}}
+	_, err := newHTTPSSource(testr.New(t), "foo", cfg, newFakeTokenSource("foo"), nil)
+	require.ErrorContains(t, err, "requires a Kubernetes client")
+	s, err := newHTTPSSource(testr.New(t), "foo", cfg, newFakeTokenSource("foo"), fake.NewSimpleClientset())
+	require.NoError(t, err)
+	s.Enqueue()
+	assert.Nil(t, s.transport.current.Load(), "an empty bundle must not enable the source")
 }

@@ -307,6 +307,7 @@ func run() error {
 		// mode: apiServer sources are reached by impersonating it, and every https source gets
 		// tokens minted for it with an audience of its own (see docs/supportbundle.md).
 		supportBundleManager, err = supportbundlehandler.NewManager(supportbundlehandler.Options{
+			Client: k8sClientset,
 			Logger: logger,
 			Config: &config.SupportBundle,
 			Backend: supportbundlehandler.BackendOptions{

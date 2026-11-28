@@ -22,8 +22,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sync/atomic"
+	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apiserver/pkg/server/dynamiccertificates"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/transport"
 
 	apisv1 "antrea.io/antrea-ui/apis/v1"
@@ -134,16 +138,40 @@ func (s *apiServerSource) connect(r requester) *sourceConn {
 type httpsSource struct {
 	sourceName string
 	base       *url.URL
-	transport  *http.Transport
+	transport  caRoundTripper
 	tokens     TokenSource
+	logger     logr.Logger
+	serverName string
+	controller *dynamiccertificates.ConfigMapCAController
 }
 
 // newHTTPSSource builds an operator-configured source reached by URL. tokens mints the
 // antrea-ui-admin tokens presented to it, for its audience.
-func newHTTPSSource(logger logr.Logger, name string, cfg *serverconfig.SupportBundleHTTPSSource, tokens TokenSource) (*httpsSource, error) {
+func newHTTPSSource(logger logr.Logger, name string, cfg *serverconfig.SupportBundleHTTPSSource, tokens TokenSource, client kubernetes.Interface) (*httpsSource, error) {
 	base, err := url.Parse(cfg.URL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL: %w", err)
+	}
+	s := &httpsSource{
+		sourceName: name,
+		base:       base,
+		tokens:     tokens,
+		logger:     logger.WithValues("source", name),
+		serverName: cfg.ServerName,
+	}
+	if cm := cfg.CAConfigMap; cm != nil {
+		if client == nil {
+			return nil, fmt.Errorf("CA ConfigMap requires a Kubernetes client")
+		}
+		controller, err := dynamiccertificates.NewDynamicCAFromConfigMapController(
+			"supportbundle-source-"+name+"-ca", cm.Namespace, cm.Name, cm.Key, client)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create the support bundle source CA controller: %w", err)
+		}
+		s.controller = controller
+		s.transport.namespace, s.transport.configMap = cm.Namespace, cm.Name
+		controller.AddListener(s)
+		return s, nil
 	}
 	tlsConfig := &tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -169,12 +197,8 @@ func newHTTPSSource(logger logr.Logger, name string, cfg *serverconfig.SupportBu
 	}
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.TLSClientConfig = tlsConfig
-	return &httpsSource{
-		sourceName: name,
-		base:       base,
-		transport:  t,
-		tokens:     tokens,
-	}, nil
+	s.transport.current.Store(t)
+	return s, nil
 }
 
 func (s *httpsSource) name() string { return s.sourceName }
@@ -182,7 +206,7 @@ func (s *httpsSource) kind() string { return apisv1.SupportBundleSourceKindExtra
 
 func (s *httpsSource) connect(r requester) *sourceConn {
 	return &sourceConn{
-		client: newNoRedirectClient(s.transport),
+		client: newNoRedirectClient(&s.transport),
 		base:   s.base,
 		authorize: func(ctx context.Context, req *http.Request) error {
 			// Asked for before every request, never once per collection: a collection can
@@ -196,5 +220,63 @@ func (s *httpsSource) connect(r requester) *sourceConn {
 			req.Header.Set(headerBundleID, r.bundleID)
 			return nil
 		},
+	}
+}
+
+// caRoundTripper loads the transport for every request, including polls made through an existing
+// sourceConn, so that a CA rotation applies to collections already running.
+type caRoundTripper struct {
+	current   atomic.Pointer[http.Transport]
+	namespace string
+	configMap string
+}
+
+func (t *caRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if current := t.current.Load(); current != nil {
+		return current.RoundTrip(req)
+	}
+	return nil, fmt.Errorf("CA not loaded: ConfigMap %s/%s", t.namespace, t.configMap)
+}
+
+// Enqueue implements dynamiccertificates.Listener. Invalid bundles leave the last good transport
+// in use; the controller normally filters them before notifying its listeners.
+func (s *httpsSource) Enqueue() {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(s.controller.CurrentCABundleContent()) {
+		s.logger.Error(fmt.Errorf("CA bundle holds no valid PEM certificate"), "Failed to apply the support bundle source CA bundle, keeping the current one",
+			"namespace", s.transport.namespace, "configMap", s.transport.configMap)
+		return
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: s.serverName, RootCAs: pool}
+	if previous := s.transport.current.Swap(t); previous != nil {
+		previous.CloseIdleConnections()
+	}
+}
+
+func (s *httpsSource) runCAController(ctx context.Context) {
+	go s.waitForCA(ctx)
+	s.controller.Run(ctx, 1)
+	if current := s.transport.current.Load(); current != nil {
+		current.CloseIdleConnections()
+	}
+}
+
+func (s *httpsSource) waitForCA(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if s.transport.current.Load() != nil {
+				return
+			}
+			s.logger.Info("Support bundle source is still waiting for its CA certificate: "+
+				"check that the ConfigMap exists, holds a valid, non-empty PEM bundle, "+
+				"and that antrea-ui may get, list and watch it",
+				"namespace", s.transport.namespace, "configMap", s.transport.configMap)
+		}
 	}
 }
