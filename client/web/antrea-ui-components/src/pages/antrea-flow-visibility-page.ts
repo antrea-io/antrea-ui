@@ -25,7 +25,7 @@ import type { NamespaceScopeHandle, NamespaceScopeState } from '../lib/namespace
 import { GATE_FLOWS_WATCH, GATE_FLOWS_LIST } from '../lib/access-api.js';
 import type { ScopeSelectDetail } from '../antrea-namespace-picker.js';
 import { SessionAwarePage } from '../lib/session-aware-page.js';
-import { FlowStore, FlowEntry, LIVE_FLOW_WINDOW_MS, entryBitRate } from '../lib/flow-store.js';
+import { FlowStore, FlowEntry, FlowVerdict, entryBitRate } from '../lib/flow-store.js';
 import { SeenNames } from '../lib/seen-names.js';
 import {
     FlowType,
@@ -312,7 +312,8 @@ interface WorkloadEdge {
     source: string; target: string;
     connections: FlowEntry[];
     readonly connectionCount: number;
-    outcomes: Map<ConnectionOutcome, number>;
+    /** The outcome of every verdict that any of the edge's connections has been reported with. */
+    outcomes: Set<ConnectionOutcome>;
     totalBytesForward: number; totalBytesReverse: number; bitRate: number;
     protoPorts: Map<number, Set<number>>;
     // Plugins link to policies by their raw names.
@@ -456,7 +457,7 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
             if (internal) {
                 internal.connections++;
                 internal.bytes += flow.stats.octetTotalCount + flow.reverseStats.octetTotalCount;
-                if (OUTCOME_ROLES[connectionOutcome(flow)] === 'drop') internal.denied++;
+                if (entry.verdicts.some(v => OUTCOME_ROLES[verdictOutcome(v)] === 'drop')) internal.denied++;
             }
             continue;
         }
@@ -464,7 +465,7 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
         let edge = edgeMap.get(edgeKey);
         if (!edge) {
             edge = {
-                source: srcId, target: dstId, connections: [], outcomes: new Map(),
+                source: srcId, target: dstId, connections: [], outcomes: new Set(),
                 get connectionCount() { return this.connections.length; },
                 totalBytesForward: 0, totalBytesReverse: 0, bitRate: 0, protoPorts: new Map(),
                 ingressPolicyNames: new Set(), egressPolicyNames: new Set(), flowTypes: new Set(),
@@ -473,16 +474,17 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
         }
         // FlowStore has already deduplicated reports by connection key.
         edge.connections.push(entry);
-        const outcome = connectionOutcome(flow);
-        edge.outcomes.set(outcome, (edge.outcomes.get(outcome) ?? 0) + 1);
+        for (const verdict of entry.verdicts) {
+            edge.outcomes.add(verdictOutcome(verdict));
+            if (verdict.ingress.name) edge.ingressPolicyNames.add(verdict.ingress.name);
+            if (verdict.egress.name) edge.egressPolicyNames.add(verdict.egress.name);
+        }
         edge.totalBytesForward += flow.stats.octetTotalCount;
         edge.totalBytesReverse += flow.reverseStats.octetTotalCount;
         edge.bitRate += entryBitRate(entry);
         let protoSet = edge.protoPorts.get(flow.transport.protocolNumber);
         if (!protoSet) { protoSet = new Set(); edge.protoPorts.set(flow.transport.protocolNumber, protoSet); }
         if (flow.transport.destinationPort) protoSet.add(flow.transport.destinationPort);
-        if (flow.k8s.ingressNetworkPolicyName) edge.ingressPolicyNames.add(flow.k8s.ingressNetworkPolicyName);
-        if (flow.k8s.egressNetworkPolicyName) edge.egressPolicyNames.add(flow.k8s.egressNetworkPolicyName);
         edge.flowTypes.add(flowType);
     }
     for (const node of nodeMap.values()) {
@@ -562,43 +564,41 @@ const MAP_COLOR_VAR = {
     undisclosedStroke: 'var(--antrea-color-map-undisclosed-stroke, #a98bc4)',
 } as const;
 
+// The tooltip and the connection rows keep Dropped and Rejected apart. The edge style and label
+// use the categories that the legend and the outcome filter name.
 const OUTCOME_ROLES = {
-    Allowed: 'allow', Dropped: 'drop', Rejected: 'drop', 'No policy action': 'default',
+    Allowed: 'allow', Dropped: 'drop', Rejected: 'drop', Unprotected: 'default',
 } as const;
 type ConnectionOutcome = keyof typeof OUTCOME_ROLES;
+const CONNECTION_OUTCOMES = Object.keys(OUTCOME_ROLES) as ConnectionOutcome[];
 const CONNECTIONS_PER_PAGE = 25;
 
-// Count one verdict per connection even when policies matched in both directions.
-function connectionOutcome({ k8s }: Flow): ConnectionOutcome {
-    const ingress = k8s.ingressNetworkPolicyRuleAction;
-    const egress = k8s.egressNetworkPolicyRuleAction;
-    if (egress === NetworkPolicyRuleAction.Drop || ingress === NetworkPolicyRuleAction.Drop) return 'Dropped';
-    if (egress === NetworkPolicyRuleAction.Reject || ingress === NetworkPolicyRuleAction.Reject) return 'Rejected';
-    if (egress === NetworkPolicyRuleAction.Allow || ingress === NetworkPolicyRuleAction.Allow) return 'Allowed';
-    return 'No policy action';
+// One outcome per verdict even when policies matched in both directions.
+function verdictOutcome({ ingress, egress }: FlowVerdict): ConnectionOutcome {
+    const actions = [ingress.action, egress.action];
+    if (actions.includes(NetworkPolicyRuleAction.Drop)) return 'Dropped';
+    if (actions.includes(NetworkPolicyRuleAction.Reject)) return 'Rejected';
+    if (actions.includes(NetworkPolicyRuleAction.Allow)) return 'Allowed';
+    return 'Unprotected';
+}
+
+/** Red when any outcome is a denial, as one drop anywhere is what the reader needs to see. */
+function outcomesRole(outcomes: ReadonlySet<ConnectionOutcome>): EdgeRole {
+    if (outcomes.has('Dropped') || outcomes.has('Rejected')) return 'drop';
+    return outcomes.has('Allowed') ? 'allow' : 'default';
 }
 
 function edgeRole(edge: WorkloadEdge): EdgeRole {
-    if (edge.outcomes.has('Dropped') || edge.outcomes.has('Rejected')) return 'drop';
-    return edge.outcomes.has('Allowed') ? 'allow' : 'default';
+    return outcomesRole(edge.outcomes);
 }
 
-const CONNECTION_OUTCOMES = Object.keys(OUTCOME_ROLES) as ConnectionOutcome[];
-
-function outcomeCounts(edge: WorkloadEdge, view: 'label' | 'tooltip'): string[] {
-    const counts = new Map<string, number>();
-    for (const outcome of CONNECTION_OUTCOMES) {
-        const count = edge.outcomes.get(outcome);
-        if (!count) continue;
-        let name = outcome === 'No policy action' ? 'with no policy action' : outcome.toLowerCase();
-        if (view === 'label' && OUTCOME_ROLES[outcome] === 'drop') name = 'denied';
-        counts.set(name, (counts.get(name) ?? 0) + count);
-    }
-    return Array.from(counts, ([name, count]) => `${count} ${name}`);
+/** The legend categories that outcomes span, in legend order. */
+function outcomeCategories(outcomes: ReadonlySet<ConnectionOutcome>): typeof POLICY_OUTCOMES {
+    return POLICY_OUTCOMES.filter(({ edgeRole }) => CONNECTION_OUTCOMES.some(o => outcomes.has(o) && OUTCOME_ROLES[o] === edgeRole));
 }
 
 function hasMixedOutcomes(edge: WorkloadEdge): boolean {
-    return edge.outcomes.size > 1 && new Set(Array.from(edge.outcomes.keys(), outcome => OUTCOME_ROLES[outcome])).size > 1;
+    return outcomeCategories(edge.outcomes).length > 1;
 }
 
 function edgeLabel(edge: WorkloadEdge, mixed: boolean): string {
@@ -610,12 +610,7 @@ function edgeLabel(edge: WorkloadEdge, mixed: boolean): string {
     let combinations = 0;
     for (const destinations of edge.protoPorts.values()) combinations += Math.max(1, destinations.size);
     if (combinations > 1) label += ` +${combinations - 1}`;
-    if (mixed) {
-        const counts = outcomeCounts(edge, 'label');
-        for (let i = 0; i < counts.length; i += 2) {
-            label += '\n' + counts.slice(i, i + 2).join(' · ');
-        }
-    }
+    if (mixed) label += '\n' + outcomeCategories(edge.outcomes).map(c => c.label.toLowerCase()).join(' · ');
     return label;
 }
 
@@ -1161,9 +1156,12 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             border-inline-start: 3px solid var(--outcome-color); padding: 0.4rem 0.6rem;
             background: var(--antrea-color-bg-dark, #17242b);
         }
-        .connection-heading, .connection-pages { display: flex; justify-content: space-between; gap: 0.5rem; }
+        .connection-verdicts { display: grid; gap: 0.25rem; list-style: none; padding: 0; margin: 0.25rem 0 0; }
         .connection-outcome { color: var(--outcome-color); font-weight: 600; }
-        .connection-pages { align-items: center; margin-top: 0.75rem; font-size: 0.8125rem; }
+        .connection-pages {
+            display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;
+            margin-top: 0.75rem; font-size: 0.8125rem;
+        }
         .edge-extra { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--antrea-color-border, #314351); }
         .warn { color: var(--antrea-color-warning, #f5a623); }
         .redacted { display: inline-flex; align-items: center; gap: 4px; color: var(--antrea-color-text-muted, #adbbc4); }
@@ -1402,7 +1400,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     override connectedCallback() {
         super.connectedCallback();
         this._refreshTimer = setInterval(() => {
-            if (this._following && !this._paused) this._expireLiveFlows();
+            if (this._store.size() > 0) this._entries = this._store.getAll();
         }, 5000);
         window.addEventListener('pointerdown', this._handleDocClick);
     }
@@ -1593,10 +1591,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 this._queryState = 'complete';
             },
             onDropped: count => { this._droppedCount = count; },
-            onConnected: serverDate => {
-                this._store.setStreamDate(serverDate);
-                this._connected = true; this._reconnecting = false; this._error = null;
-            },
+            onConnected: () => { this._connected = true; this._reconnecting = false; this._error = null; },
             // onReconnectScheduled follows onDisconnected for a retryable failure, so it sets the
             // flag back; a terminal failure and stop() fire onDisconnected alone, which clears it.
             onDisconnected: () => { this._connected = false; this._reconnecting = false; },
@@ -1719,18 +1714,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._applyFilter({});
     }
 
-    private _expireLiveFlows() {
-        if (this._store.expireLiveEntries()) this._entries = this._store.getAll();
-        this._evictionWarning = this._store.hasEvicted();
-    }
-
     private _onPauseToggle() {
         this._paused = !this._paused;
         if (this._paused) this._stopStream();
-        else {
-            this._expireLiveFlows();
-            this._startStream();
-        }
+        else this._startStream();
     }
 
     private _clearFlows() {
@@ -2606,7 +2593,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         tip.append(div(`${edge.connections.length} connection${edge.connections.length !== 1 ? 's' : ''}`));
         tip.append(div(`↑ ${formatBytes(edge.totalBytesForward)}   ↓ ${formatBytes(edge.totalBytesReverse)}`));
         if (this._following && edge.bitRate > 0) tip.append(div(`Throughput: ${formatBitRate(edge.bitRate)}`));
-        tip.append(div(outcomeCounts(edge, 'tooltip').join(', ')));
+        tip.append(div(CONNECTION_OUTCOMES.filter(o => edge.outcomes.has(o)).join(' · ')));
         tip.style.opacity = '1';
     }
 
@@ -2824,10 +2811,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                         <span class="status-dot" style="background-color:${statusColor}"></span>
                         ${statusText}
                     </span>
-                    <span>${this._entries.length} connection${this._entries.length === 1 ? '' : 's'}${this._following && !this._paused ? ` reported in the last ${LIVE_FLOW_WINDOW_MS / 60_000} min` : ''}</span>
+                    <span>${this._entries.length} connections</span>
                     ${!this._following ? html`<span>${this._snapshotCount} snapshots received</span>` : nothing}
                     ${this._droppedCount > 0 ? html`<span class="warn">${this._droppedCount} flow records dropped by the source</span>` : nothing}
-                    ${this._evictionWarning && this._following ? html`<span class="warn">Store limit reached, some recent connections may be missing</span>` : nothing}
+                    ${this._evictionWarning && this._following ? html`<span class="warn">Store limit reached, oldest entries evicted</span>` : nothing}
                     ${!this._following && this._truncated ? html`<span class="warn">Result truncated at ${this._resultLimit} records, so some connections may be missing or show older totals. ${NARROW_QUERY_HINT}</span>` : nothing}
                     ${!this._following && this._evictionWarning ? html`<span class="warn">Store limit reached, so some connections are missing or show older totals. ${NARROW_QUERY_HINT}</span>` : nothing}
                 </div>
@@ -2901,22 +2888,29 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         return nodes.length ? html`<div class="edge-extra">${nodes}</div>` : nothing;
     }
 
-    private _renderConnection({ flow }: FlowEntry) {
-        const outcome = connectionOutcome(flow);
-        const ingress = ingressPolicyInfo(flow);
-        const egress = egressPolicyInfo(flow);
-        const { protocolNumber, sourcePort, destinationPort } = flow.transport;
+    /** A row covers every connection from its source to its destination port. Bytes and
+     * endpoints come from the latest record, and the verdicts from every record. */
+    private _renderConnection({ flow, verdicts }: FlowEntry) {
+        const outcomes = verdicts.map(verdictOutcome);
+        const { protocolNumber, destinationPort } = flow.transport;
         return html`
-            <li class="edge-connection" style="--outcome-color:${EDGE_COLOR_VAR[OUTCOME_ROLES[outcome]]}">
-                <div class="connection-heading">
-                    <strong>${getProtocolName(protocolNumber)}${destinationPort ? `/${destinationPort}` : ''}</strong>
-                    <span class="connection-outcome">${outcome}</span>
-                </div>
-                <div>Source${sourcePort ? ` (port ${sourcePort})` : ''}: ${renderRedactable(flowSource(flow))}</div>
+            <li class="edge-connection" style="--outcome-color:${EDGE_COLOR_VAR[outcomesRole(new Set(outcomes))]}">
+                <strong>${getProtocolName(protocolNumber)}${destinationPort ? `/${destinationPort}` : ''}</strong>
+                <div>Source: ${renderRedactable(flowSource(flow))}</div>
                 <div>Destination: ${renderRedactable(flowDestination(flow))}</div>
                 <div>${formatBytes(flow.stats.octetTotalCount)} forward · ${formatBytes(flow.reverseStats.octetTotalCount)} reverse</div>
-                ${ingress ? html`<div>Ingress: ${ingress}</div>` : nothing}
-                ${egress ? html`<div>Egress: ${egress}</div>` : nothing}
+                <ul class="connection-verdicts" aria-label="Policy verdicts">
+                    ${verdicts.map(({ ingress, egress }, i) => {
+                        const ingressInfo = formatPolicyInfo(ingress.name, ingress.action, flow.k8s.destinationDisclosure, ingress.type);
+                        const egressInfo = formatPolicyInfo(egress.name, egress.action, flow.k8s.sourceDisclosure, egress.type);
+                        return html`
+                            <li style="--outcome-color:${EDGE_COLOR_VAR[OUTCOME_ROLES[outcomes[i]]]}">
+                                <span class="connection-outcome">${outcomes[i]}</span>
+                                ${ingressInfo ? html`<div>Ingress: ${ingressInfo}</div>` : nothing}
+                                ${egressInfo ? html`<div>Egress: ${egressInfo}</div>` : nothing}
+                            </li>`;
+                    })}
+                </ul>
             </li>`;
     }
 
@@ -2930,11 +2924,15 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         }
     }
 
-    private _closeEdgeDetails() {
+    private async _closeEdgeDetails() {
         const key = this._selectedEdgeKey;
         this._selectedEdgeKey = null;
-        if (this._svgEl) d3.select(this._svgEl).selectAll<SVGPathElement, D3Link>('.edge-hit-targets path')
-            .filter(d => d.edgeKey === key).node()?.focus({ preventScroll: true });
+        // An edge drawn only because it was selected is gone once the map redraws.
+        await this.updateComplete;
+        if (this._selectedEdgeKey !== null || !this._svgEl) return;
+        const hitPath = d3.select(this._svgEl).selectAll<SVGPathElement, D3Link>('.edge-hit-targets path')
+            .filter(d => d.edgeKey === key).node();
+        (hitPath ?? this._svgEl).focus({ preventScroll: true });
     }
 
     private _renderEdgeDetails() {
@@ -2946,7 +2944,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         const end = Math.min(start + CONNECTIONS_PER_PAGE, count);
         return html`
             <section class="edge-details" aria-label="Edge details"
-                @keydown=${(e: KeyboardEvent) => { if (e.key === 'Escape') this._closeEdgeDetails(); }}>
+                @keydown=${(e: KeyboardEvent) => { if (e.key === 'Escape') void this._closeEdgeDetails(); }}>
                 <button type="button" class="edge-details-close" aria-label="Close edge details"
                     @click=${this._closeEdgeDetails}>✕</button>
                 <h3 class="edge-details-title">${nodeLabel(this._graphRef, edge.source)} → ${nodeLabel(this._graphRef, edge.target)}</h3>

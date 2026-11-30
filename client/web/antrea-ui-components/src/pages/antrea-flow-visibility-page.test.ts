@@ -16,7 +16,7 @@ import type { SeenNames } from '../lib/seen-names';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import './antrea-flow-visibility-page';
 import * as d3 from 'd3';
-import { FlowStore, LIVE_FLOW_WINDOW_MS } from '../lib/flow-store';
+import { FlowStore } from '../lib/flow-store';
 import type { FlowEntry } from '../lib/flow-store';
 import type { PositionedNode } from '../lib/service-map-layout';
 import { SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT } from '../lib/namespace-scope';
@@ -48,6 +48,7 @@ interface FlowOverrides {
     egressAction?: NetworkPolicyRuleAction;
     /** Part of connectionKey, so two records differing only here are two connections. */
     dstPort?: number;
+    /** Masked off by connectionKey, so records differing only here share one entry. */
     srcPort?: number;
     srcIP?: string;
     dstIP?: string;
@@ -113,14 +114,14 @@ function makeFlow(overrides: FlowOverrides = {}): Flow {
     };
 }
 
-function sseResponse(chunks: string[], status = 200, serverDate = new Date().toUTCString()): Response {
+function sseResponse(chunks: string[], status = 200): Response {
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
         start(controller) {
             for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
         },
     });
-    return new Response(stream, { status, headers: { Date: serverDate } });
+    return new Response(stream, { status });
 }
 
 function flowEventChunk(flows: Flow[]): string {
@@ -148,7 +149,6 @@ let el: AntreaFlowVisibilityPage | undefined;
 
 beforeEach(() => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-03-25T00:01:00Z'));
 });
 
 afterEach(async () => {
@@ -1903,7 +1903,7 @@ describe('AntreaFlowVisibilityPage — antrea-edge-selected extension point', ()
         const onSelected = vi.fn();
         page.addEventListener('antrea-edge-selected', onSelected);
 
-        // Simulate the selected edge aging out of the store.
+        // Simulate the selected edge leaving the store, as when it is evicted.
         (page as unknown as { _entries: unknown[] })._entries = [];
         await page.updateComplete;
 
@@ -2100,20 +2100,15 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
         await page.updateComplete;
         expect(page.shadowRoot!.textContent).toContain('Paused');
         expect(pauseBtn.textContent).toContain('Resume');
-        const status = page.shadowRoot!.querySelector('.status-row')!;
-        expect(status.textContent).not.toContain('reported in the last');
 
         const callsAfterPause = streamCalls(fetchMock).length;
-        await vi.advanceTimersByTimeAsync(LIVE_FLOW_WINDOW_MS);
+        await vi.advanceTimersByTimeAsync(60_000);
         expect(streamCalls(fetchMock)).toHaveLength(callsAfterPause);
 
-        expect(page.shadowRoot!.querySelectorAll('tbody tr')).toHaveLength(2);
         pauseBtn.click();
         await page.updateComplete;
         await vi.advanceTimersByTimeAsync(0);
         expect(streamCalls(fetchMock).length).toBeGreaterThan(callsAfterPause);
-        expect(status.textContent).toContain('reported in the last 3 min');
-        expect(page.shadowRoot!.querySelectorAll('tbody tr')).toHaveLength(0);
     });
 
     test('clear empties the flow list and resets counters', async () => {
@@ -3963,9 +3958,8 @@ describe('flowQuery', () => {
     });
 
     test('Last Seen carries the date in a finite query', async () => {
-        const earlier = new Date(2026, 2, 23, 23, 59, 0);
-        const later = new Date(2026, 2, 24, 0, 0, 0);
-        vi.setSystemTime(later);
+        const earlier = new Date(2026, 2, 23, 12, 34, 56);
+        const later = new Date(2026, 2, 24, 12, 34, 56);
         const flows = [
             { ...makeFlow({ srcIP: '10.0.0.1' }), endTs: earlier.toISOString() },
             { ...makeFlow({ srcIP: '10.0.0.3' }), endTs: later.toISOString() },
@@ -4056,27 +4050,11 @@ describe('flow query state event', () => {
         await setQuery(page, { follow: false });
         expect(seen.at(-1)).toMatchObject({ state: 'complete', truncated: false, evicted: true });
         expect(page.shadowRoot!.textContent).toContain('some connections are missing or show older totals');
-        expect(page.shadowRoot!.textContent).not.toContain('some recent connections may be missing');
+        expect(page.shadowRoot!.textContent).not.toContain('oldest entries evicted');
     });
 
-    test.each([-600_000, 150_000, 600_000])('uses the stream Date with %i ms of browser clock skew', async skew => {
-        const serverTime = new Date(makeFlow().endTs);
-        vi.setSystemTime(serverTime.getTime() + skew);
-        const old = { ...makeFlow({ dstPort: 53 }), endTs: new Date(serverTime.getTime() - LIVE_FLOW_WINDOW_MS).toISOString() };
-        const page = await mount(async () => sseResponse([flowEventChunk([old, makeFlow({ dstPort: 443 })])],
-            200, serverTime.toUTCString()));
-        page.viewMode = 'list';
-        const rows = () => page.shadowRoot!.querySelectorAll('tbody tr');
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(rows()).toHaveLength(1);
-        expect(rows()[0].textContent).toContain('443');
-        await vi.advanceTimersByTimeAsync(60_000);
-        expect(rows()).toHaveLength(1);
-        await vi.advanceTimersByTimeAsync(LIVE_FLOW_WINDOW_MS - 61_000);
-        expect(rows()).toHaveLength(0);
-    });
 
-    test('a quiet live stream ages the selected edge and its eviction warning out of the view', async () => {
+    test('a live stream keeps its own eviction warning and reports no eviction', async () => {
         const page = await mount(async () => sseResponse([]));
         const seen = collect(page);
         (page as unknown as { _store: FlowStore })._store = new FlowStore(1);
@@ -4085,23 +4063,7 @@ describe('flow query state event', () => {
         await setQuery(page, { follow: true, requestId: 1 });
         await vi.advanceTimersByTimeAsync(1000);
         await page.updateComplete;
-        page.viewMode = 'map';
-        await page.updateComplete;
-        const root = page.shadowRoot!;
-        expect(root.textContent).toContain('Store limit reached, some recent connections may be missing');
-        const selected = vi.fn();
-        page.addEventListener('antrea-edge-selected', selected);
-        root.querySelector('.edges path')!.dispatchEvent(new MouseEvent('click'));
-        await page.updateComplete;
-        expect(root.querySelectorAll('.edge-connection')).toHaveLength(1);
-
-        await vi.advanceTimersByTimeAsync(LIVE_FLOW_WINDOW_MS);
-        await page.updateComplete;
-        expect(root.querySelector('.edges path')).toBeNull();
-        expect(root.querySelector('.edge-details')).toBeNull();
-        expect(selected.mock.calls.at(-1)![0].detail).toBeNull();
-        expect(root.querySelector('.status-row')!.textContent).toContain('0 connections reported in the last 3 min');
-        expect(root.querySelector('.status-row .warn')).toBeNull();
+        expect(page.shadowRoot!.textContent).toContain('Store limit reached, oldest entries evicted');
         expect(seen.some(d => d.evicted)).toBe(false);
     });
 
@@ -4285,9 +4247,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         simulation.on('end')!.call(simulation);
         // Grow the two labels on a settled layout without another simulation tick.
         const denied = (flow: Flow) => ({
-            ...flow,
-            transport: { ...flow.transport, sourcePort: 54321 },
-            k8s: { ...flow.k8s, ingressNetworkPolicyRuleAction: NetworkPolicyRuleAction.Drop },
+            ...flow, k8s: { ...flow.k8s, ingressNetworkPolicyRuleAction: NetworkPolicyRuleAction.Drop },
         });
         await update(page, state, [forward, denied(forward), reverse, denied(reverse)]);
         const root = page.shadowRoot!;
@@ -4306,7 +4266,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
             const [sx, sy, cx, cy, tx, ty] = svgCoordinates(path.getAttribute('d')!);
             expect(labelPositions[i][0]).toBeCloseTo((sx + 2 * cx + tx) / 4);
             expect(labelPositions[i][1]).toBeCloseTo((sy + 2 * cy + ty) / 4);
-            expect(labels[i].textContent).toContain('1 allowed · 1 denied');
+            expect(labels[i].textContent).toContain('allowed · denied');
         });
         const labelSides = labelPositions.map(([x, y]) => side(x, y));
         expect(curveSides[0] * curveSides[1]).toBeLessThan(0);
@@ -4435,7 +4395,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         target.dispatchEvent(new MouseEvent('mouseenter'));
         expect(tooltip.textContent).toContain('2 connections');
         expect(tooltip.textContent).toContain('TCP(443)');
-        expect(tooltip.textContent).toContain('1 dropped, 1 with no policy action');
+        expect(tooltip.lastElementChild!.textContent).toBe('Dropped · Unprotected');
         hit.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await page.updateComplete;
         expect(root.querySelector('.edge-details')!.textContent).toContain('2 connections');
@@ -4448,7 +4408,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         expect(root.querySelector('.map-content')!.getAttribute('transform')).toBe(transform);
     });
 
-    test('a mixed edge counts connections and expands to their own destinations, bytes and policy actions', async () => {
+    test('a mixed edge lists its outcomes and expands to each connection\'s destination, bytes and policy actions', async () => {
         const { page, state } = await mountMap();
         const allowed = makeFlow({ dstPort: 80, egressPolicy: 'allow-client' });
         const dropped = makeFlow({
@@ -4465,15 +4425,15 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         expect(path.getAttribute('stroke-dasharray')).toBeTruthy();
         path.dispatchEvent(new MouseEvent('mouseenter'));
         const tip = root.querySelector('#graph-tooltip')!;
-        expect(tip.textContent).toContain('1 allowed, 1 dropped');
+        expect(tip.lastElementChild!.textContent).toBe('Allowed · Dropped');
         expect(Array.from(root.querySelectorAll('.edge-labels tspan'), line => line.textContent)).toEqual([
-            'TCP/80 +1', '1 allowed · 1 denied',
+            'TCP/80 +1', 'allowed · denied',
         ]);
         expect(tip.textContent).not.toMatch(/allow-client|deny-dns/);
 
         path.dispatchEvent(new MouseEvent('click'));
         await page.updateComplete;
-        const rows = root.querySelectorAll<HTMLElement>('.edge-connections li');
+        const rows = root.querySelectorAll<HTMLElement>('.edge-connection');
         expect(rows).toHaveLength(2);
         expect(rows[0].textContent).toContain('TCP/80');
         expect(rows[0].textContent).toContain('default/server-xyz34');
@@ -4489,7 +4449,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         expect(rows[1].style.getPropertyValue('--outcome-color')).toContain('edge-drop');
     });
 
-    test('separate client sockets and replicas keep their own source, verdict and byte totals', async () => {
+    test('connections from one source to one port share a row that lists every verdict', async () => {
         const { page, state } = await mountMap();
         const first = makeFlow({ id: '', srcPod: 'client-abc12', srcPort: 31001, dstPort: 443, ingressAction: NetworkPolicyRuleAction.Drop });
         const second = makeFlow({ id: '', srcPod: 'client-abc12', srcPort: 31002, dstPort: 443, ingressPolicy: 'allow-client' });
@@ -4498,19 +4458,20 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         second.stats.octetTotalCount = 1024;
         await update(page, state, [first, second, replica, first]);
         const root = page.shadowRoot!;
-        expect(root.querySelector('.edge-labels text')!.textContent).toContain('2 allowed · 1 denied');
+        expect(root.querySelector('.edge-labels text')!.textContent).toContain('allowed · denied');
         root.querySelector('.edges path')!.dispatchEvent(new MouseEvent('click'));
         await page.updateComplete;
-        const rows = Array.from(root.querySelectorAll('.edge-connection'), row => row.textContent);
-        expect(rows).toHaveLength(3);
-        expect(rows[0]).toContain('Source (port 31001): default/client-abc12');
-        expect(rows[0]).toContain('Dropped');
-        expect(rows[0]).toContain('64 B forward');
-        expect(rows[1]).toContain('Source (port 31002): default/client-abc12');
-        expect(rows[1]).toContain('1.0 KB forward');
-        expect(rows[1]).toContain('allow-client (Allow)');
-        expect(rows[2]).toContain('Source (port 31001): default/client-pqrst');
-        expect(rows[2]).toContain('allow-replica (Allow)');
+        const rows = Array.from(root.querySelectorAll('.edge-connection'));
+        expect(rows).toHaveLength(2);
+        const outcomes = (row: Element) => Array.from(row.querySelectorAll('.connection-outcome'), el => el.textContent);
+        expect(rows[0].textContent).toContain('Source: default/client-abc12');
+        expect(rows[0].textContent).not.toContain('31001');
+        expect(rows[0].textContent).toContain('64 B forward');
+        expect(outcomes(rows[0])).toEqual(['Dropped', 'Allowed']);
+        expect(rows[0].textContent).toContain('Ingress: allow-client (Allow)');
+        expect(rows[1].textContent).toContain('Source: default/client-pqrst');
+        expect(outcomes(rows[1])).toEqual(['Allowed']);
+        expect(rows[1].textContent).toContain('Ingress: allow-replica (Allow)');
     });
 
     test('a selected edge refreshes its rows and dashing when only outcomes change', async () => {
@@ -4528,13 +4489,15 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         await page.updateComplete;
         path.dispatchEvent(new MouseEvent('mouseenter'));
         for (const [first, second, role, label, summary, outcomes] of [
-            [Drop, Drop, 'drop', '', '2 dropped', ['Dropped', 'Dropped']],
-            [Drop, Allow, 'drop', '1 allowed · 1 denied', '1 allowed, 1 dropped', ['Allowed', 'Dropped']],
-            [Reject, Allow, 'drop', '1 allowed · 1 denied', '1 allowed, 1 rejected', ['Allowed', 'Rejected']],
-            [Drop, Reject, 'drop', '', '1 dropped, 1 rejected', ['Rejected', 'Dropped']],
-            [Reject, Reject, 'drop', '', '2 rejected', ['Rejected', 'Rejected']],
-            [Allow, Allow, 'allow', '', '2 allowed', ['Allowed', 'Allowed']],
-            [NoAction, NoAction, 'default', '', '2 with no policy action', ['No policy action', 'No policy action']],
+            [Drop, Drop, 'drop', '', 'Dropped', ['Dropped', 'Dropped']],
+            [Drop, Allow, 'drop', 'allowed · denied', 'Allowed · Dropped', ['Allowed', 'Dropped']],
+            [Reject, Allow, 'drop', 'allowed · denied', 'Allowed · Rejected', ['Allowed', 'Rejected']],
+            [Drop, NoAction, 'drop', 'denied · unprotected', 'Dropped · Unprotected', ['Unprotected', 'Dropped']],
+            [Allow, NoAction, 'allow', 'allowed · unprotected', 'Allowed · Unprotected', ['Unprotected', 'Allowed']],
+            [Drop, Reject, 'drop', '', 'Dropped · Rejected', ['Rejected', 'Dropped']],
+            [Reject, Reject, 'drop', '', 'Rejected', ['Rejected', 'Rejected']],
+            [Allow, Allow, 'allow', '', 'Allowed', ['Allowed', 'Allowed']],
+            [NoAction, NoAction, 'default', '', 'Unprotected', ['Unprotected', 'Unprotected']],
         ] as const) {
             await update(page, state, [flow(80, first), flow(443, second)]);
             expect(root.querySelector('.edges path')).toBe(path);
@@ -4542,9 +4505,30 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
             expect(path.hasAttribute('stroke-dasharray')).toBe(Boolean(label));
             const lines = Array.from(root.querySelectorAll('.edge-labels tspan'), line => line.textContent);
             expect(lines.slice(1)).toEqual(label ? [label] : []);
-            expect(root.querySelector('#graph-tooltip')!.textContent).toContain(summary);
+            expect(root.querySelector('#graph-tooltip')!.lastElementChild!.textContent).toBe(summary);
             expect(Array.from(root.querySelectorAll('.connection-outcome'), el => el.textContent)).toEqual(outcomes);
         }
+    });
+
+    test('an edge keeps the color, dashing, policy names and protection of an earlier verdict', async () => {
+        const { page, state } = await mountMap();
+        await update(page, state, [
+            makeFlow({ ingressPolicy: 'deny-client', ingressAction: NetworkPolicyRuleAction.Drop }),
+            makeFlow({ srcPort: 31002 }),
+        ]);
+        const root = page.shadowRoot!;
+        const path = root.querySelector('.edges path')!;
+        expect(path.getAttribute('marker-end')).toBe('url(#arrowhead-drop)');
+        expect(path.hasAttribute('stroke-dasharray')).toBe(true);
+        const selected = vi.fn();
+        page.addEventListener('antrea-edge-selected', selected);
+        path.dispatchEvent(new MouseEvent('click'));
+        await page.updateComplete;
+        expect(selected.mock.calls[0][0].detail).toMatchObject({ protected: true, ingressPolicyNames: ['deny-client'] });
+        const row = root.querySelector<HTMLElement>('.edge-connection')!;
+        expect(row.style.getPropertyValue('--outcome-color')).toContain('edge-drop');
+        expect(Array.from(row.querySelectorAll('.connection-outcome'), el => el.textContent)).toEqual(['Dropped', 'Unprotected']);
+        expect(row.textContent).toContain('Ingress: deny-client (Drop)');
     });
 
     test('a row shows withheld endpoints and policy while retaining the reported reject', async () => {
@@ -5626,7 +5610,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(label.getAttribute('display')).toBe('none');
         path.dispatchEvent(new MouseEvent('mouseenter'));
         expect(label.getAttribute('display')).toBeNull();
-        expect(label.textContent).toContain('1 allowed · 1 denied');
+        expect(label.textContent).toContain('allowed · denied');
         path.dispatchEvent(new MouseEvent('click'));
         await page.updateComplete;
         expect(root.querySelector('.edge-details-title')!.textContent).toBe('a → b');
@@ -5651,6 +5635,15 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         const labels = node.querySelectorAll('text');
         expect((labels[0] as SVGElement).style.fill).toContain('--antrea-color-map-node-text');
         expect((labels[1] as SVGElement).style.fill).toContain('--antrea-color-edge-drop');
+    });
+
+    test('counts an internal connection as denied when an earlier record denied it', async () => {
+        const { page, state } = await aggregate([
+            makeFlow({ srcNs: 'a', dstNs: 'a', ingressAction: NetworkPolicyRuleAction.Drop }),
+            makeFlow({ srcNs: 'a', dstNs: 'a', srcPort: 31002, ingressPolicy: 'allow' }),
+        ]);
+        expect(state._graphRef.nodes[0].internal).toMatchObject({ connections: 1, denied: 1 });
+        expect(page.shadowRoot!.querySelector('.nodes')!.textContent).toContain('1 internal · 1 denied');
     });
 
     test('an open namespace tooltip follows live counters and closes when its node disappears', async () => {
@@ -6592,4 +6585,31 @@ test('single-namespace maps keep workloads while limiting edges and retaining se
     state._selectedEdgeKey = null;
     await page.updateComplete;
     expect(page.shadowRoot!.querySelectorAll('.edges path')).toHaveLength(1);
+});
+
+test('closing the details of an edge drawn only while selected moves focus to the map', async () => {
+    const page = await mount(async () => sseResponse([]));
+    await vi.advanceTimersByTimeAsync(0);
+    page.viewMode = 'map';
+    await page.updateComplete;
+    const state = page as unknown as { _entries: FlowEntry[]; _edgeLimit: number };
+    const store = new FlowStore();
+    store.upsertBatch([makeFlow({ dstPod: 'aaa-abc12' }), makeFlow({ dstPod: 'zzz-abc12', dstPort: 81 })]);
+    state._entries = store.getAll();
+    state._edgeLimit = 1;
+    await page.updateComplete;
+    const root = page.shadowRoot!;
+    const hitPath = () => Array.from(root.querySelectorAll<SVGPathElement>('.edge-hit-targets path'))
+        .find(path => path.getAttribute('aria-label')!.endsWith('to zzz'));
+    expect(hitPath()).toBeUndefined();
+
+    (page as unknown as { _openEdgeDetails(key: string): Promise<void> })._openEdgeDetails('default/client|default/zzz');
+    await page.updateComplete;
+    expect(hitPath()).toBeDefined();
+    const close = root.querySelector<HTMLButtonElement>('.edge-details-close')!;
+    expect(root.activeElement).toBe(close);
+    close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hitPath()).toBeUndefined();
+    expect(root.activeElement).toBe(root.querySelector('#graph-svg'));
 });

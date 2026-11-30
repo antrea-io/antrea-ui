@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { FlowStore, LIVE_FLOW_WINDOW_MS } from './flow-store';
+import { describe, expect, test } from 'vitest';
+import { FlowStore } from './flow-store';
 import {
     Flow,
     FlowType,
@@ -79,11 +79,21 @@ function makeFlow(dstIP: string, dstPort: number, proto: number = 6): Flow {
     };
 }
 
-beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-03-25T00:01:10Z'));
-});
-afterEach(() => { vi.useRealTimers(); });
+// withPolicies gives flow an ingress and an egress policy, both with action.
+function withPolicies(flow: Flow, action: NetworkPolicyRuleAction): Flow {
+    Object.assign(flow.k8s, {
+        ingressNetworkPolicyType: NetworkPolicyType.K8s, ingressNetworkPolicyName: 'in', ingressNetworkPolicyRuleAction: action,
+        egressNetworkPolicyType: NetworkPolicyType.ANP, egressNetworkPolicyName: 'out', egressNetworkPolicyRuleAction: action,
+    });
+    return flow;
+}
+
+function verdict(action: NetworkPolicyRuleAction) {
+    return {
+        ingress: { name: 'in', type: NetworkPolicyType.K8s, action },
+        egress: { name: 'out', type: NetworkPolicyType.ANP, action },
+    };
+}
 
 describe('FlowStore', () => {
     test('upsert inserts a new entry', () => {
@@ -99,6 +109,7 @@ describe('FlowStore', () => {
         newer.endTs = '2026-03-25T00:05:00Z';
         const older = makeFlow('10.0.0.2', 80);
         older.id = 'older';
+        older.transport.sourcePort = 54321;
 
         store.upsertBatch([newer, older], true);
 
@@ -116,96 +127,62 @@ describe('FlowStore', () => {
         expect(store.getAll().map(e => e.flow.id)).toEqual(['second']);
     });
 
-    test('replaying an earlier or simultaneous active report cannot reopen a finished connection', () => {
-        const store = new FlowStore(1);
-        const active = { ...makeFlow('10.0.0.2', 80), endReason: FlowEndReason.ActiveTimeout };
-        const final = { ...active, endTs: new Date().toISOString(), endReason: FlowEndReason.EndOfFlow };
-        store.upsertBatch([final, active, { ...active, endTs: final.endTs }]);
-        expect(store.getAll().map(e => e.flow)).toEqual([final]);
+    test('a live stream replaces a record even when its endTs is older', () => {
+        const store = new FlowStore();
+        const newer = makeFlow('10.0.0.2', 80);
+        newer.endTs = '2026-03-25T00:05:00Z';
+        const older = makeFlow('10.0.0.2', 80);
+        older.id = 'older';
+
+        store.upsertBatch([newer, older]);
+
+        expect(store.getAll().map(e => e.flow.id)).toEqual(['older']);
     });
 
-    test('live backfill outside the window consumes no capacity and causes no eviction warning', () => {
+    test.each([false, true])('an entry keeps each distinct verdict once while the latest record supplies the flow (finite=%s)', finite => {
         const store = new FlowStore();
-        const recent = makeFlow('10.0.0.2', 80);
-        store.setStreamDate(new Date().toUTCString());
-        const dns = makeFlow('10.0.0.3', 53, 17);
-        const endTs = new Date(Date.now() - LIVE_FLOW_WINDOW_MS).toISOString();
-        const old = Array.from({ length: 10_001 }, (_, i) => ({
-            ...dns, endTs, transport: { ...dns.transport, sourcePort: 32_768 + i },
-        }));
-        store.upsertBatch([...old, recent]);
-        store.upsertBatch(old);
-        expect(store.getAll().map(e => e.flow)).toEqual([recent]);
-        expect(store.hasEvicted()).toBe(false);
-    });
+        const allowed = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Allow);
+        const dropped = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Drop);
+        dropped.transport.sourcePort = 54321;
+        const latest = { ...allowed, id: 'latest', transport: { ...allowed.transport, sourcePort: 60000 } };
 
-    test('a new report extends retention, while reading a connection does not', () => {
-        const store = new FlowStore();
-        const first = makeFlow('10.0.0.2', 80);
-        const second = makeFlow('10.0.0.3', 443);
-        store.upsertBatch([first, second]);
-        vi.advanceTimersByTime(60_000);
-        const refreshed = { ...second, endTs: new Date().toISOString() };
-        store.upsert(refreshed);
-        store.get(connectionKey(first));
-        vi.advanceTimersByTime(LIVE_FLOW_WINDOW_MS - 60_000);
-        expect(store.expireLiveEntries()).toBe(true);
-        expect(store.getAll().map(e => e.flow)).toEqual([refreshed]);
-        expect(store.hasEvicted()).toBe(false);
-    });
+        store.upsertBatch([allowed, dropped, latest], finite);
 
-    test.each([null, 'invalid'])('uses elapsed time since receipt when the stream Date is %s', date => {
-        const store = new FlowStore();
-        store.setStreamDate(date);
-        const flow = { ...makeFlow('10.0.0.2', 80), endTs: '2020-01-01T00:00:00Z' };
-        store.upsert(flow);
-        vi.setSystemTime(new Date('2040-01-01T00:00:00Z'));
-        expect(store.expireLiveEntries()).toBe(false);
+        const [entry] = store.getAll();
         expect(store.size()).toBe(1);
-        vi.advanceTimersByTime(LIVE_FLOW_WINDOW_MS);
-        expect(store.expireLiveEntries()).toBe(true);
-        expect(store.size()).toBe(0);
+        expect(entry.flow).toBe(latest);
+        expect(entry.verdicts).toEqual([verdict(NetworkPolicyRuleAction.Allow), verdict(NetworkPolicyRuleAction.Drop)]);
     });
 
-    test('a live batch frees expired entries before enforcing the limit', () => {
-        const store = new FlowStore(1);
-        store.upsert(makeFlow('10.0.0.2', 80));
-        vi.advanceTimersByTime(LIVE_FLOW_WINDOW_MS);
-        const recent = { ...makeFlow('10.0.0.3', 443), endTs: new Date().toISOString() };
-        store.upsert(recent);
-        expect(store.getAll().map(e => e.flow)).toEqual([recent]);
-        expect(store.getEvictionCount()).toBe(0);
+    test('a finite query keeps the verdict of a record older than the entry', () => {
+        const store = new FlowStore();
+        const newer = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Allow);
+        newer.endTs = '2026-03-25T00:05:00Z';
+        const older = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Reject);
+
+        store.upsertBatch([newer, older], true);
+
+        const [entry] = store.getAll();
+        expect(entry.flow).toBe(newer);
+        expect(entry.verdicts).toEqual([verdict(NetworkPolicyRuleAction.Allow), verdict(NetworkPolicyRuleAction.Reject)]);
     });
 
-    test.each([FlowEndReason.IdleTimeout, FlowEndReason.EndOfFlow, FlowEndReason.ForcedEnd, FlowEndReason.LackOfResources])(
-        'final exports (%s) leave room for continuing connections between periodic reports', endReason => {
-            const store = new FlowStore(2);
-            const active = { ...makeFlow('10.0.0.2', 80), endReason: FlowEndReason.ActiveTimeout };
-            store.upsert(active);
-            for (let port = 1; port <= 10; port++) store.upsert({ ...makeFlow('10.0.0.3', port), endReason });
-            const next = { ...makeFlow('10.0.0.4', 443), endReason: FlowEndReason.ActiveTimeout };
-            store.upsert(next);
-            store.upsert({ ...makeFlow('10.0.0.5', 443), endReason });
-            expect(store.getAll().map(e => e.flow)).toEqual([active, next]);
-            expect(store.hasEvicted()).toBe(true);
-            vi.advanceTimersByTime(60_000);
-            store.upsert({ ...active, endTs: new Date().toISOString() });
-            expect(store.get(connectionKey(active))!.samples).toHaveLength(2);
-            vi.advanceTimersByTime(LIVE_FLOW_WINDOW_MS - 60_000);
-            store.expireLiveEntries();
-            expect(store.getAll().map(e => e.key)).toEqual([connectionKey(active)]);
-            expect(store.hasEvicted()).toBe(false);
-        },
-    );
+    test.each([
+        ['ingress name', (f: Flow) => { f.k8s.ingressNetworkPolicyName = 'other'; }],
+        ['ingress type', (f: Flow) => { f.k8s.ingressNetworkPolicyType = NetworkPolicyType.ACNP; }],
+        ['ingress action', (f: Flow) => { f.k8s.ingressNetworkPolicyRuleAction = NetworkPolicyRuleAction.Drop; }],
+        ['egress name', (f: Flow) => { f.k8s.egressNetworkPolicyName = 'other'; }],
+        ['egress type', (f: Flow) => { f.k8s.egressNetworkPolicyType = NetworkPolicyType.ACNP; }],
+        ['egress action', (f: Flow) => { f.k8s.egressNetworkPolicyRuleAction = NetworkPolicyRuleAction.Drop; }],
+    ])('records that differ only in %s carry distinct verdicts', (_, change) => {
+        const store = new FlowStore();
+        const first = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Allow);
+        const second = structuredClone(first);
+        change(second);
 
-    test('finite results and their capacity warning survive the live window', () => {
-        const store = new FlowStore(1);
-        const historic = { ...makeFlow('10.0.0.3', 443), endTs: '2025-01-01T00:00:00Z' };
-        store.upsertBatch([makeFlow('10.0.0.2', 80), historic], true);
-        vi.advanceTimersByTime(LIVE_FLOW_WINDOW_MS * 2);
-        expect(store.expireLiveEntries()).toBe(false);
-        expect(store.getAll().map(e => e.flow)).toEqual([historic]);
-        expect(store.hasEvicted()).toBe(true);
+        store.upsertBatch([first, second]);
+
+        expect(store.getAll()[0].verdicts).toHaveLength(2);
     });
 
     test('upsert with same connection key deduplicates', () => {
@@ -213,6 +190,7 @@ describe('FlowStore', () => {
         const flow1 = makeFlow('10.0.0.2', 80);
         const flow2 = makeFlow('10.0.0.2', 80);
         flow2.id = 'updated-flow';
+        flow2.transport.sourcePort = 54321;
 
         store.upsert(flow1);
         store.upsert(flow2);
@@ -220,15 +198,6 @@ describe('FlowStore', () => {
         expect(store.size()).toBe(1);
         const entries = store.getAll();
         expect(entries[0].flow.id).toBe('updated-flow');
-    });
-
-    test.each([false, true])('distinct source ports retain separate reports (finite=%s)', finite => {
-        const store = new FlowStore();
-        const first = makeFlow('10.0.0.2', 443);
-        const second = makeFlow('10.0.0.2', 443);
-        second.transport.sourcePort = 54321;
-        store.upsertBatch([first, second, second], finite);
-        expect(store.getAll().map(entry => entry.flow.transport.sourcePort)).toEqual([12345, 54321]);
     });
 
     test('upsert with different key grows the store', () => {
