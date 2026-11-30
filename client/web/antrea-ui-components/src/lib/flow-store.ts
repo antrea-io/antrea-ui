@@ -61,6 +61,11 @@ export interface FlowEntry {
     // verdicts holds each distinct verdict that a record for this key has carried, in the order
     // first received. The key masks the source port, so the connections it covers can each be
     // handled by a different policy, and a later record does not replace an earlier verdict.
+    // Verdicts are never removed while the entry lives: after a policy change, the old verdict
+    // stays until the store is cleared (the Clear button, or any change to the stream request)
+    // or the entry is evicted. This is deliberate. Keeping only the latest verdict would hide a
+    // denial seen on another connection under the same key, and expiring entries would empty the
+    // live view between bursts on a quiet cluster.
     verdicts: FlowVerdict[];
 }
 
