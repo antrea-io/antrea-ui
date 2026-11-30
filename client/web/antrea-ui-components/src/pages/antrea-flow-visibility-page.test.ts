@@ -4823,6 +4823,9 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         await page.updateComplete;
         return { page, state };
     }
+    // The body of a folded Namespace, found through the expand arrow beside it.
+    const foldedBody = (root: ShadowRoot, namespace: string) => root
+        .querySelector(`[aria-label="Expand namespace ${namespace}"]`)!.closest('.node')!.querySelector<SVGGElement>('.node-body')!;
 
     test('the collapse control precedes the zoom controls and folds every expanded namespace', async () => {
         const { page, state } = await aggregate([
@@ -4863,19 +4866,26 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(button('Collapse all namespaces').disabled).toBe(true);
     });
 
-    test('the body beneath the decorative arrow expands the namespace and the header folds it again', async () => {
-        const { page } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
+    test('only the arrow expands a folded namespace and the header folds it again', async () => {
+        const { page, state } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
         const root = page.shadowRoot!;
-        const body = root.querySelector('.node-body[aria-label="Expand namespace a"]')!;
-        const arrow = body.parentElement!.querySelector('.namespace-expand')!;
-        expect(body.getAttribute('aria-expanded')).toBe('false');
-        expect(arrow.getAttribute('aria-hidden')).toBe('true');
-        // Press and release on either side of the arrow hit the same button.
-        expect(arrow.getAttribute('pointer-events')).toBe('none');
-        body.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
-        await page.updateComplete;
-        expect(body.isConnected).toBe(true);
+        const arrow = root.querySelector<SVGGElement>('.namespace-expand[aria-label="Expand namespace a"]')!;
+        const body = foldedBody(root, 'a');
+        expect(arrow.getAttribute('role')).toBe('button');
+        expect(arrow.getAttribute('tabindex')).toBe('0');
+        expect(arrow.getAttribute('aria-expanded')).toBe('false');
+        expect(arrow.style.cursor).toBe('pointer');
+        // jsdom does not hit-test, so check that nothing hides the arrow from the pointer or assistive technology.
+        for (const attr of ['pointer-events', 'aria-hidden']) expect(arrow.hasAttribute(attr)).toBe(false);
+        for (const attr of ['role', 'tabindex', 'aria-label', 'aria-expanded']) expect(body.hasAttribute(attr)).toBe(false);
         body.querySelector('rect')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await page.updateComplete;
+        expect(state._expandedNamespaces.size).toBe(0);
+        arrow.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        await page.updateComplete;
+        expect(arrow.isConnected).toBe(true);
+        arrow.querySelector('path')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await page.updateComplete;
         const header = root.querySelector('.namespace-header[aria-label="Collapse namespace a"]')!;
         expect(header.getAttribute('aria-expanded')).toBe('true');
@@ -4887,13 +4897,13 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(header.isConnected).toBe(true);
         header.querySelector('path')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await page.updateComplete;
-        expect(root.querySelector('.node-body[aria-label="Expand namespace a"]')).not.toBeNull();
+        expect(root.querySelector('.namespace-expand[aria-label="Expand namespace a"]')).not.toBeNull();
     });
 
     test('reserves the arrow and padding when sizing a folded Namespace title', async () => {
         const name = 'm'.repeat(30);
         const { page } = await aggregate([makeFlow({ srcNs: name, dstNs: 'b' })]);
-        const body = page.shadowRoot!.querySelector(`[aria-label="Expand namespace ${name}"]`)!;
+        const body = foldedBody(page.shadowRoot!, name);
         const rect = body.querySelector('rect')!;
         const title = body.querySelector('text')!;
         const right = Number(rect.getAttribute('x')) + Number(rect.getAttribute('width'));
@@ -5149,7 +5159,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         const hull = page.shadowRoot!.querySelector('.ns-hulls rect')!;
         const [x, y, width, height] = ['x', 'y', 'width', 'height'].map(attr => Number(hull.getAttribute(attr)));
         expect([folded.x, folded.y]).toEqual([400, 0]);
-        const box = page.shadowRoot!.querySelector('[aria-label="Expand namespace b"] rect')!;
+        const box = foldedBody(page.shadowRoot!, 'b').querySelector('rect')!;
         const hw = Number(box.getAttribute('width')) / 2, hh = Number(box.getAttribute('height')) / 2;
         expect(folded.x! + hw <= x || folded.x! - hw >= x + width ||
             folded.y! + hh <= y || folded.y! - hh >= y + height).toBe(true);
@@ -5565,10 +5575,10 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         const root = page.shadowRoot!;
         const node = root.querySelector<SVGGElement>('.nodes .node')!;
         const children = Array.from(node.children);
-        const body = node.querySelector<SVGGElement>('.node-body')!;
-        body.focus();
-        expect(body.getAttribute('aria-label')).toBe('Expand namespace a');
-        expect(body.getAttribute('aria-description')).toBe('1 internal · 0 denied');
+        const arrow = node.querySelector<SVGGElement>('.namespace-expand')!;
+        arrow.focus();
+        expect(arrow.getAttribute('aria-label')).toBe('Expand namespace a');
+        expect(arrow.getAttribute('aria-description')).toBe('1 internal · 0 denied');
         const store = new FlowStore();
         store.upsertBatch([flow, makeFlow({ srcNs: 'a', dstNs: 'a', srcIP: '10.0.0.3' })]);
         state._entries = store.getAll();
@@ -5576,9 +5586,9 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(root.querySelector('.nodes .node')).toBe(node);
         expect(Array.from(node.children)).toEqual(children);
         expect(node.textContent).toContain('2 internal · 0 denied');
-        expect(body.getAttribute('aria-label')).toBe('Expand namespace a');
-        expect(body.getAttribute('aria-description')).toBe('2 internal · 0 denied');
-        expect(root.activeElement).toBe(body);
+        expect(arrow.getAttribute('aria-label')).toBe('Expand namespace a');
+        expect(arrow.getAttribute('aria-description')).toBe('2 internal · 0 denied');
+        expect(root.activeElement).toBe(arrow);
     });
 
     test.each([NetworkPolicyRuleAction.Drop, NetworkPolicyRuleAction.Reject])('refreshes internal denial colors in place for action %s', async action => {
@@ -5706,7 +5716,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             const datum = d3.select(node).datum() as D3Node;
             const position = [datum.x!, datum.y!];
             try {
-                press(node.querySelector('[role="button"]')!, [40 + distance, 50]);
+                press(node.querySelector('.namespace-expand')!, [40 + distance, 50]);
                 expect(!!datum.userPinned).toBe(drag);
                 expect([datum.x, datum.y]).toEqual([position[0] + (drag ? distance / scale : 0), position[1]]);
                 expect(state._expandedNamespaces.has(datum.namespace)).toBe(!drag);
@@ -5720,12 +5730,12 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             const simulation = state._simulation.stop();
             const node = page.shadowRoot!.querySelector('.nodes .node')!;
             const pinned = () => (simulation.nodes() as D3Node[]).filter(n => n.userPinned || n.fx != null);
-            press(node.querySelector('[role="button"]')!, [42, 51]);
+            press(node.querySelector('.namespace-expand')!, [42, 51]);
             expect(pinned()).toEqual([]);
             expect(state._expandedNamespaces.size).toBe(1);
         });
 
-        test.each([['.node-body rect', 6], ['.node-body text', 30]] as const)(
+        test.each([['.node-body rect', 6], ['.node-body text', 30], ['.namespace-expand path', 6]] as const)(
             'moving past the click distance on %s pins the node without expanding it', async (target, distance) => {
                 const { page, state } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
                 const simulation = state._simulation.stop();
@@ -5833,7 +5843,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             sim.on('end')!.call(sim);
             await page.updateComplete;
             const root = page.shadowRoot!;
-            const group = root.querySelector('.nodes [aria-label="Expand namespace a"]')!;
+            const group = foldedBody(root, 'a');
             const node = d3.select(group).datum() as D3Node;
             const peer = sim.nodes().find(n => n.id === 'namespace:b') as D3Node;
             Object.assign(node, { x: 0, y: 0 });
@@ -5880,7 +5890,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             Object.assign(find('namespace:c'), { x: 850, y: 60 });
             const entries = state._entries;
             const root = page.shadowRoot!;
-            const peer = root.querySelector<SVGGElement>('.nodes [aria-label="Expand namespace b"]')!;
+            const peer = foldedBody(root, 'b');
             press(peer, [70, 80]);
             await vi.advanceTimersByTimeAsync(0);
             expect((d3.select(peer).datum() as D3Node).userPinned).toBe(true);
@@ -6082,10 +6092,10 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(root.querySelector('.edges path')).toBe(path);
     });
 
-    test('the expand tooltip follows the namespace body and clears when the pointer crosses onto the pin', async () => {
+    test('the traffic tooltip follows the namespace body and clears when the pointer crosses onto the pin', async () => {
         const { page } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
         const root = page.shadowRoot!;
-        const body = root.querySelector('[aria-label="Expand namespace a"]')!;
+        const body = foldedBody(root, 'a');
         const node = body.parentElement!;
         const pin = node.querySelector('.edge-pin')!;
         const tooltip = root.querySelector<HTMLElement>('#graph-tooltip')!;
@@ -6093,7 +6103,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         pin.dispatchEvent(new MouseEvent('mouseenter'));
         expect(tooltip.style.opacity).not.toBe('1');
         body.dispatchEvent(new MouseEvent('mouseenter', { relatedTarget: pin }));
-        expect(tooltip.textContent).toContain('Click to expand.');
+        expect(tooltip.querySelector('.node-tooltip-body')!.textContent).toBe('0 internal connections, 0 denied, 0 B.');
         expect(tooltip.style.opacity).toBe('1');
         body.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: pin }));
         pin.dispatchEvent(new MouseEvent('mouseenter', { relatedTarget: body }));
@@ -6117,10 +6127,10 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             makeFlow({ srcNs: 'a', dstNs: 'b', dstPort: 81, dstDisclosure: EndpointDisclosure.Flow }),
         ]);
         const root = page.shadowRoot!;
-        for (const [name, role] of [['namespace b', 'button'], ['undisclosed workloads in namespace b', 'img']]) {
+        for (const [name, control] of [['namespace b', '.namespace-expand[role="button"]'], ['undisclosed workloads in namespace b', '.node-body[role="img"]']]) {
             const pin = root.querySelector<SVGTextElement>(`[aria-label="Keep edges highlighted for ${name}"]`)!;
             const node = pin.closest('.node')!;
-            expect(node.querySelector(`.node-body[role="${role}"]`)).not.toBeNull();
+            expect(node.querySelector(control)).not.toBeNull();
             expect(pin.parentElement!.closest('[role="button"], [role="img"]')).toBeNull();
             pin.focus();
             expect(root.activeElement).toBe(pin);

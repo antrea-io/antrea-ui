@@ -633,7 +633,7 @@ function edgePinLabel(node: D3Node): string {
 }
 
 function namespaceTrafficTooltip(internal: NonNullable<WorkloadNode['internal']>): string {
-    return `${internal.connections} internal connections, ${internal.denied} denied, ${formatBytes(internal.bytes)}. Click to expand.`;
+    return `${internal.connections} internal connections, ${internal.denied} denied, ${formatBytes(internal.bytes)}.`;
 }
 
 function isNodeActivation(event: MouseEvent | KeyboardEvent): boolean {
@@ -758,7 +758,7 @@ function syncNamespaceCounts(svg: SVGSVGElement, graph: GraphData) {
             .attr('x', -hw + NODE_PADDING_X + indent)
             .attr('textLength', estimated > space ? space : null)
             .style('fill', hasInternalDenials ? EDGE_COLOR_VAR.drop : MAP_COLOR_VAR.nodeNamespaceText);
-        g.attr('aria-description', d.detail);
+        d3.select(this).select('g.namespace-expand').attr('aria-description', d.detail);
     });
 }
 
@@ -2225,8 +2225,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 this._hideTooltip();
             });
 
-        // Keep the pin beside the body in the same translated group. This preserves their tab
-        // order and exposes the pin independently of the namespace's button or image role.
+        // Keep the expand arrow and the pin beside the body in the same translated group. This
+        // preserves their tab order and keeps them out of an image-role body, whose children
+        // assistive technology does not expose.
         const nodeBodies = nodeGroup.selectAll<SVGGElement, D3Node>('g.node-body')
             .data(d => [d]).join(enter => enter.append('g').attr('class', 'node-body'));
         nodeBodies.filter(d => d.kind === 'namespace' || d.kind === 'undisclosedNamespace')
@@ -2253,10 +2254,6 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             if (g.attr('data-appearance') === appearance) return;
             g.attr('data-appearance', appearance);
             g.selectAll('*').remove();
-            g.attr('role', d.kind === 'namespace' ? 'button' : null)
-                .attr('tabindex', d.kind === 'namespace' ? 0 : null);
-            if (d.kind === 'namespace') g.attr('aria-label', `Expand namespace ${d.namespace}`)
-                .classed('namespace-toggle', true).attr('aria-expanded', 'false').style('cursor', 'pointer');
             if (d.kind === 'external' || d.kind === 'undisclosed') {
                 const s = EXTERNAL_SIZE;
                 const stroke = d.kind === 'external' ? MAP_COLOR_VAR.externalStroke : MAP_COLOR_VAR.undisclosedStroke;
@@ -2321,27 +2318,29 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             text.setAttribute('textLength', String(titleLengths[i]));
         });
 
-        syncNamespaceCounts(svg, graph);
         nodeGroup.each((d, index, groups) => {
             const group = d3.select(groups[index]);
+            // The arrow is the only expand control. The rest of the folded body drags the node
+            // and shows its traffic tooltip.
             if (d.kind === 'namespace') {
-                const expand = (event: MouseEvent | KeyboardEvent) => {
-                    if (!isNodeActivation(event)) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    this._toggleNamespace(d.namespace, event instanceof KeyboardEvent);
-                };
-                // The body provides the keyboard target for the same action as the arrow.
-                group.select('g.node-body').on('click.namespace keydown.namespace', expand);
                 group.selectAll<SVGGElement, D3Node>('g.namespace-expand').data([d]).join(enter => {
-                    const button = enter.append('g').attr('class', 'namespace-expand').attr('aria-hidden', 'true')
-                        .attr('pointer-events', 'none');
+                    const button = enter.append('g').attr('class', 'namespace-expand')
+                        .attr('role', 'button').attr('tabindex', 0).attr('aria-expanded', 'false')
+                        .style('cursor', 'pointer');
                     button.append('title').text(`Expand namespace ${d.namespace}`);
                     button.append('rect').attr('x', -DISCLOSURE_TARGET / 2).attr('y', -DISCLOSURE_TARGET / 2)
                         .attr('width', DISCLOSURE_TARGET).attr('height', DISCLOSURE_TARGET).attr('fill', 'transparent');
                     button.append('path').attr('d', DISCLOSURE_TRIANGLE).style('fill', MAP_COLOR_VAR.nodeStroke);
                     return button;
-                }).attr('transform', `translate(${-nodeHalfSize(d).hw + NODE_PADDING_X + DISCLOSURE_TARGET / 2},-7)`);
+                })
+                    .attr('aria-label', `Expand namespace ${d.namespace}`)
+                    .attr('transform', `translate(${-nodeHalfSize(d).hw + NODE_PADDING_X + DISCLOSURE_TARGET / 2},-7)`)
+                    .on('click keydown', (event: MouseEvent | KeyboardEvent) => {
+                        if (!isNodeActivation(event)) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        this._toggleNamespace(d.namespace, event instanceof KeyboardEvent);
+                    });
             }
             group.selectAll<SVGTextElement, D3Node>('text.edge-pin')
                 .data(expandedEndpoint(d.id) ? [] : [d]).join('text')
@@ -2362,6 +2361,8 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                     }
                 });
         });
+        // After the arrows exist, since they carry the counts for assistive technology.
+        syncNamespaceCounts(svg, graph);
         const togglePin = (id: string) => {
             if (this._pinnedNodes.has(id)) this._pinnedNodes.delete(id);
             else this._pinnedNodes.add(id);
@@ -2464,7 +2465,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             if (namespace && this.shadowRoot?.activeElement === svg) {
                 const control = this._expandedNamespaces.has(namespace)
                     ? headers.filter(([ns]) => ns === namespace).node()
-                    : nodeGroup.filter(d => d.kind === 'namespace' && d.namespace === namespace).select<SVGGElement>('.namespace-toggle').node();
+                    : nodeGroup.filter(d => d.kind === 'namespace' && d.namespace === namespace).select<SVGGElement>('.namespace-expand').node();
                 control?.focus({ preventScroll: true });
             }
         };
