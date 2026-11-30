@@ -23,7 +23,7 @@ const PODS = [{ group: '', resource: 'pods', verb: 'list' }];
 // only when the effective scope changes, cancels obsolete work, and handles the API's refusal.
 class AntreaPluginPodCounter extends LitElement {
     @property({ attribute: false }) locationSearch?: string;
-    @state() private _scope: NamespaceScope | null = null;
+    @state() private _state: NamespaceScopeState | null = null;
     @state() private _count: number | null = null;
     @state() private _error: string | null = null;
     private _requestScope?: string;
@@ -37,8 +37,8 @@ class AntreaPluginPodCounter extends LitElement {
 
     private _onScopeState(event: CustomEvent<NamespaceScopeState>) {
         if (!this.isConnected) return;
+        this._state = event.detail;
         const scope = event.detail.scope;
-        this._scope = scope;
         // Access and notes also produce state events; neither should repeat the data request.
         const key = namespaceScope().search(scope);
         if (key === this._requestScope) return;
@@ -74,16 +74,28 @@ class AntreaPluginPodCounter extends LitElement {
 
     override render() {
         if (!namespaceScopeSupported()) return html`<p>This page needs a newer Antrea UI.</p>`;
-        const label = this._scope?.kind === 'all' ? 'cluster' : this._scope?.namespace;
+        const scope = this._state?.scope ?? null;
+        const label = scope?.kind === 'all' ? 'cluster' : scope?.namespace;
+        // The picker judges the route's `requires.resources`, so it is given no `resources` here.
         return html`
             <h1>Pod Counter</h1>
-            <antrea-namespace-scope .locationSearch=${this.locationSearch} .resources=${PODS}
+            <antrea-namespace-scope .locationSearch=${this.locationSearch}
                 @antrea-namespace-scope-state=${this._onScopeState}></antrea-namespace-scope>
             ${this._error ? html`<p role="alert">${this._error}</p>
-                <button @click=${() => this._load(this._scope)}>Retry</button>` : nothing}
-            ${!this._scope ? html`<p>Select a Namespace to count its Pods.</p>`
-                : !this._error ? html`<p>Pods in ${label}: ${this._count ?? '...'}</p>` : nothing}
+                <button @click=${() => this._load(scope)}>Retry</button>` : nothing}
+            ${scope ? (this._error ? nothing : html`<p>Pods in ${label}: ${this._count ?? '...'}</p>`)
+                : this._noScope()}
         `;
+    }
+
+    // Why there is no scope: the picker is still loading, the requested Namespace is invalid
+    // (the element shows that error itself), or the picker found nothing to select by default.
+    private _noScope() {
+        const state = this._state;
+        if (!state?.access) return html`<p>Loading Namespaces...</p>`;
+        if (state.error) return nothing;
+        return html`<p>No Namespace could be selected automatically. Use "Namespace not listed" to
+            enter a name.</p>`;
     }
 }
 

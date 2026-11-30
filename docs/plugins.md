@@ -890,8 +890,10 @@ Never send an `Authorization` header of your own.
 The complete [Pod Counter example](../plugins/examples/pod-counter/src/index.ts)
 uses the host's Namespace picker and counts Pods in the selected Namespace or
 across the cluster. It follows the URL, cancels obsolete requests, handles 401
-and 403 responses, and keeps the picker available after a refused request.
-Its route and sidebar registration are:
+and 403 responses, keeps the picker available after a refused request, and
+explains a page with no scope. The picker judges the route's
+`requires.resources`, so the example passes it no `resources`. Its route and
+sidebar registration are:
 
 ```ts
 import { registerRoute, registerSidebarEntry } from '@antrea/ui-plugin-sdk';

@@ -16,7 +16,7 @@ import { act, render, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { MemoryRouter, useLocation } from 'react-router';
 import { resetAccessSummary } from '@antrea/ui-components';
-import type { AntreaNamespaceScope } from '@antrea/ui-components';
+import type { AccessSummary, AntreaNamespaceScope } from '@antrea/ui-components';
 import { AccessProvider } from './access';
 import { PluginPage } from './pages';
 import { getLastScope } from './lastScope';
@@ -27,7 +27,7 @@ const examples = import.meta.glob('../../../../plugins/examples/pod-counter/src/
 beforeAll(async () => { await examples['../../../../plugins/examples/pod-counter/src/index.ts'](); });
 
 const PODS = [{ group: '', resource: 'pods', verb: 'list' }];
-const summary = {
+const summary: AccessSummary = {
     username: 'alice', groups: [], clusterAdmin: false, namespaces: ['ns-a', 'ns-b'],
     rules: { resourceRules: [], nonResourceRules: [], incomplete: false },
 };
@@ -35,10 +35,13 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 afterEach(() => { vi.unstubAllGlobals(); resetAccessSummary(); sessionStorage.clear(); });
 
-async function mount(loadPods: (url: string, init?: RequestInit) => Promise<Response>) {
+async function mount(
+    loadPods: (url: string, init?: RequestInit) => Promise<Response>,
+    { access = summary, entry = '/plugin/pod-counter?namespace=ns-a&view=1' } = {},
+) {
     const podFetch = vi.fn(loadPods);
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => url.includes('/access-summary')
-        ? Promise.resolve(json(summary)) : podFetch(url, init)));
+        ? Promise.resolve(json(access)) : podFetch(url, init)));
     function Location() {
         const { pathname, search } = useLocation();
         return <span data-testid="location">{pathname + search}</span>;
@@ -46,14 +49,15 @@ async function mount(loadPods: (url: string, init?: RequestInit) => Promise<Resp
     const view = render(
         <Provider store={setupStore({ session: 'authenticated' })}>
             <AccessProvider>
-                <MemoryRouter initialEntries={['/plugin/pod-counter?namespace=ns-a&view=1']}>
+                <MemoryRouter initialEntries={[entry]}>
                     <Location />
                     <PluginPage tag="antrea-plugin-pod-counter" access={[{ namespaceScope: true, resources: PODS }]} />
                 </MemoryRouter>
             </AccessProvider>
         </Provider>,
     );
-    await waitFor(() => expect(podFetch).toHaveBeenCalled());
+    await waitFor(() => expect(document.querySelector('antrea-plugin-pod-counter')?.shadowRoot
+        ?.querySelector('antrea-namespace-scope')).toBeTruthy());
     const page = document.querySelector('antrea-plugin-pod-counter')!;
     const picker = page.shadowRoot!.querySelector('antrea-namespace-scope') as AntreaNamespaceScope;
     await waitFor(() => expect(picker.scope?.access).not.toBeNull());
@@ -107,4 +111,30 @@ test('a refusal keeps the picker available and an explicit retry reloads the sam
     await act(async () => { page.shadowRoot!.querySelector('button')!.click(); });
     await waitFor(() => expect(page.shadowRoot!.textContent).toContain('Pods in ns-a: 1'));
     expect(podFetch).toHaveBeenCalledTimes(2);
+});
+
+test('the picker defaults to All Namespaces from the route declaration', async () => {
+    const access = {
+        ...summary,
+        rules: { ...summary.rules, resourceRules: [{ apiGroups: [''], resources: ['pods'], verbs: ['list'] }] },
+    };
+    const { page, picker, podFetch } = await mount(async () => json({ items: [{}, {}, {}] }), {
+        access, entry: '/plugin/pod-counter',
+    });
+    expect(picker.scope?.scope).toEqual({ kind: 'all' });
+    await waitFor(() => expect(page.shadowRoot!.textContent).toContain('Pods in cluster: 3'));
+    expect(podFetch.mock.calls[0][0]).toBe('/api/v1/k8s/api/v1/pods');
+});
+
+test('the example explains an empty scope once the picker finds nothing to select', async () => {
+    // Incomplete rules leave the cluster-wide verdict unknown, which keeps the route visible but
+    // never defaults to All Namespaces; with no Namespace listed, nothing is selected.
+    const access = { ...summary, namespaces: [], rules: { ...summary.rules, incomplete: true } };
+    const { page, picker, podFetch } = await mount(async () => json({ items: [] }), {
+        access, entry: '/plugin/pod-counter',
+    });
+    expect(picker.scope?.scope).toBeNull();
+    await waitFor(() => expect(page.shadowRoot!.textContent).toContain('No Namespace could be selected automatically'));
+    expect(page.shadowRoot!.textContent).not.toContain('Loading Namespaces');
+    expect(podFetch).not.toHaveBeenCalled();
 });
