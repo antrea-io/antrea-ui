@@ -611,7 +611,7 @@ func (h *SSEHandler) StreamFlows(c *gin.Context) {
 			}
 			if len(event.Flows) > 0 {
 				received += uint64(len(event.Flows))
-				flowEvt := apisv1.FlowStreamEvent{Flows: event.Flows}
+				flowEvt := apisv1.FlowStreamEvent{Flows: event.Flows, Counters: event.Counters}
 				data, err := json.Marshal(flowEvt)
 				if err != nil {
 					h.logger.Error(err, "Failed to marshal flow event")

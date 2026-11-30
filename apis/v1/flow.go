@@ -186,12 +186,26 @@ type Flow struct {
 	ReverseStats FlowStats      `json:"reverseStats"`
 }
 
+// How the records of a flow stream report traffic, in FlowStreamEvent.Counters.
+const (
+	// FlowCountersTotals means each record carries the connection's cumulative counters.
+	FlowCountersTotals = "totals"
+	// FlowCountersDeltas means records carry delta counters only, the traffic since the previous
+	// report of the connection, so a client sums them.
+	FlowCountersDeltas = "deltas"
+)
+
 // FlowStreamEvent carries flow data and/or a dropped count from the stream.
 // When Flows is non-empty, the SSE handler emits a "flow" event.
 // When DroppedCount is non-zero, the SSE handler emits a "dropped" event.
 type FlowStreamEvent struct {
 	Flows        []Flow `json:"flows,omitempty"`
 	DroppedCount uint64 `json:"droppedCount,omitempty"`
+	// Counters is how the source that serves the stream reports traffic: FlowCountersTotals or
+	// FlowCountersDeltas, as configured for it, since FlowStreamService offers no way to discover
+	// it. pkg/handlers/flowstream.RoutedSubscriber sets it on every event, and the SSE handler
+	// sends it with each "flow" event.
+	Counters string `json:"counters,omitempty"`
 	// Truncated is set internally, never serialized, on the event in which a finite query's
 	// source delivered the record beyond the result limit, which was dropped from Flows.
 	Truncated bool `json:"-"`

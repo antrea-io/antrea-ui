@@ -308,6 +308,39 @@ describe('FlowStreamClient', () => {
         expect(cb.disconnected).toBe(1);
     });
 
+    test.each([
+        ['deltas', ',"counters":"deltas"', 'deltas'],
+        ['totals', ',"counters":"totals"', 'totals'],
+        ['nothing', '', 'totals'],
+    ])('passes on how the source reports traffic: an event that says %s', async (_, field, want) => {
+        stubFetch(async () => sseResponse([`event: flow\ndata: {"flows":[{"id":"a"}]${field}}\n\n`]));
+        const got: string[] = [];
+        const client = new FlowStreamClient({}, { ...makeCallbacks(), onFlows: (_flows, counters) => { got.push(counters); } }, 10);
+        client.start();
+        await vi.advanceTimersByTimeAsync(10);
+
+        expect(got).toEqual([want]);
+        client.stop();
+    });
+
+    test('flushes the flows of a connection before onConnected of the next', async () => {
+        let call = 0;
+        stubFetch(async () => ++call === 1
+            ? closingSseResponse(['event: flow\ndata: {"flows":[{"id":"a"}]}\n\n'])
+            : sseResponse([]));
+        const order: string[] = [];
+        const client = new FlowStreamClient({}, {
+            ...makeCallbacks(),
+            onFlows: flows => { order.push(`flows ${flows.length}`); },
+            onConnected: () => { order.push('connected'); },
+        }, 10_000);
+        client.start();
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(order).toEqual(['connected', 'flows 1', 'connected']);
+        client.stop();
+    });
+
     test('dispatches onAuthError on HTTP 401 and stops running', async () => {
         stubFetch(async () => sseResponse([], 401));
         const cb = makeCallbacks();

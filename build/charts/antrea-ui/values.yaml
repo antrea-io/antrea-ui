@@ -456,11 +456,17 @@ hostAliases: []
 # client only; deploy a source separately. This is the complete configuration of flow sources;
 # `flowAggregator` is shorthand for one such entry. The first source with the capability a
 # request needs is its default, and the Flow Aggregator, when enabled through `flowAggregator`,
-# always comes first. Each entry has no defaults and is
-# `{name, capabilities, address, namespace, caConfigMap, serverName, insecureSkipVerify}`:
+# always comes first. Each entry is
+# `{name, capabilities, counters, address, namespace, caConfigMap, serverName, insecureSkipVerify}`,
+# and only `counters` has a default:
 # `name` is a unique DNS-1123 label, used in requests as `source=<name>` (`flow-aggregator` is
 # reserved while `flowAggregator.enabled` is true); `capabilities` lists `watch` (live streams)
-# and/or `list` (finite queries), at least one; `address` is the gRPC address (host:port);
+# and/or `list` (finite queries), at least one; `counters` is how the source reports traffic,
+# `totals` (the default) when each record carries the connection's cumulative counters, as the
+# Flow Aggregator's do, or `deltas` when records carry only the traffic since the previous report,
+# which the UI sums: the bytes shown are then the traffic within a finite query's window, or since
+# a live stream last connected, across every connection that shares a row (see the flow source
+# contract in pkg/flowpb/README.md); `address` is the gRPC address (host:port);
 # `namespace` and `caConfigMap` locate a ConfigMap (key `ca.crt`) with the CA used to verify the
 # server, `namespace` is required when `caConfigMap` is set, and the chart grants the UI
 # `get`, `list` and `watch` on that ConfigMap unless `insecureSkipVerify` is set (leaving both empty

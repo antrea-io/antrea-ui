@@ -15,6 +15,7 @@
  */
 
 import { Flow, NetworkPolicyRuleAction, NetworkPolicyType, connectionKey } from './flow-types.js';
+import type { FlowCounters } from './flow-stream.js';
 
 const DEFAULT_MAX_ENTRIES = 10_000;
 
@@ -49,8 +50,9 @@ export interface FlowVerdict {
     egress: PolicyVerdict;
 }
 
-// FlowCounters are the traffic counters of one connection key, forward and reverse.
-interface FlowCounters {
+// DeltaSums are the sums of the delta counters received for one connection key, forward and
+// reverse.
+interface DeltaSums {
     packets: number;
     octets: number;
     reversePackets: number;
@@ -75,9 +77,6 @@ export interface FlowEntry {
     // denial seen on another connection under the same key, and expiring entries would empty the
     // live view between bursts on a quiet cluster.
     verdicts: FlowVerdict[];
-    // deltaSums is the sum of the delta counters of every record received for the key in a finite
-    // query, older ones included. Unset for a live stream.
-    deltaSums?: FlowCounters;
 }
 
 function flowVerdict({ k8s }: Flow): FlowVerdict {
@@ -99,14 +98,7 @@ function withVerdict(verdicts: FlowVerdict[], flow: Flow): FlowVerdict[] {
     return known ? verdicts : [...verdicts, verdict];
 }
 
-// hasTotals tells whether a record carries cumulative totals. The Flow Aggregator's do; a source
-// that streams records newest first may send deltas only.
-function hasTotals(flow: Flow): boolean {
-    return flow.stats.packetTotalCount > 0 || flow.stats.octetTotalCount > 0 ||
-        flow.reverseStats.packetTotalCount > 0 || flow.reverseStats.octetTotalCount > 0;
-}
-
-function addDeltas(sums: FlowCounters | undefined, flow: Flow): FlowCounters {
+function addDeltas(sums: DeltaSums | undefined, flow: Flow): DeltaSums {
     return {
         packets: (sums?.packets ?? 0) + flow.stats.packetDeltaCount,
         octets: (sums?.octets ?? 0) + flow.stats.octetDeltaCount,
@@ -117,7 +109,7 @@ function addDeltas(sums: FlowCounters | undefined, flow: Flow): FlowCounters {
 
 // withTotals returns a copy of the record whose totals are the sums, so that every reader of a
 // record's totals shows them. The received record is not modified.
-function withTotals(flow: Flow, sums: FlowCounters): Flow {
+function withTotals(flow: Flow, sums: DeltaSums): Flow {
     return {
         ...flow,
         stats: { ...flow.stats, packetTotalCount: sums.packets, octetTotalCount: sums.octets },
@@ -203,9 +195,17 @@ function nextSamples(existing: FlowSample[], flow: Flow): FlowSample[] {
  * Deduplicates flows by connection key (5-tuple with source port masked).
  * When the store exceeds maxEntries, a live stream evicts the entry that was used least recently,
  * and a finite query the one with the oldest end time, whatever order the records arrive in.
+ *
+ * For a source that sends deltas only, an entry's totals are the sums of the delta counters of
+ * the key's records the store received: in a finite query, every record within the query, and in
+ * a live stream, every record since the stream last connected (see restartSums). As the key masks
+ * the source port, the sums cover every connection that shares it. A source that sends totals
+ * shows those of the latest record instead, which belong to one connection.
  */
 export class FlowStore {
     private entries: Map<string, FlowEntry> = new Map();
+    // sums holds the delta sums of each stored key of a source that sends deltas only.
+    private sums: Map<string, DeltaSums> = new Map();
     private maxEntries: number;
     private evictionCount = 0;
     // A min-heap on end time, kept only for a finite query, with stale items removed lazily.
@@ -217,10 +217,10 @@ export class FlowStore {
 
     // finite marks a snapshot from a finite query, which is not one more sample of a live rate and
     // is handled by upsertFinite: its records arrive in no particular order, and the key drops the
-    // source port so several connections share it.
-    upsert(flow: Flow, finite = false): void {
+    // source port so several connections share it. counters is how the source reports traffic.
+    upsert(flow: Flow, finite = false, counters: FlowCounters = 'totals'): void {
         if (finite) {
-            this.upsertFinite(flow);
+            this.upsertFinite(flow, counters);
             return;
         }
         const key = connectionKey(flow);
@@ -233,12 +233,20 @@ export class FlowStore {
             this.entries.delete(key);
         }
 
+        // Between restarts the running sums only grow, so the samples taken from them give the same
+        // rate as cumulative totals would.
+        let shown = flow;
+        if (counters === 'deltas') {
+            const sums = addDeltas(this.sums.get(key), flow);
+            this.sums.set(key, sums);
+            shown = withTotals(flow, sums);
+        }
         const entry: FlowEntry = {
             key,
-            flow,
+            flow: shown,
             firstSeen: existing ? existing.firstSeen : now,
             lastSeen: now,
-            samples: nextSamples(existing ? existing.samples : [], flow),
+            samples: nextSamples(existing ? existing.samples : [], shown),
             verdicts,
         };
         this.entries.set(key, entry);
@@ -246,19 +254,18 @@ export class FlowStore {
         while (this.entries.size > this.maxEntries) {
             const oldest = this.entries.keys().next();
             if (!oldest.done) {
-                this.entries.delete(oldest.value);
-                this.evictionCount++;
+                this.evict(oldest.value);
             }
         }
     }
 
     // A finite query's records arrive in no particular order: a source may stream the newest
     // first. The entry shows the record with the latest endTs, and, for a source that sends
-    // no totals, the sum of the deltas of all the key's records as its totals, which does not
+    // deltas only, the sums of the deltas of all the key's records as its totals, which do not
     // depend on the order. When the store is full the entry with the oldest endTs is evicted, so
     // that it keeps the newest connections, and a record of a new key older than all of them is
     // dropped.
-    private upsertFinite(flow: Flow): void {
+    private upsertFinite(flow: Flow, counters: FlowCounters): void {
         const key = connectionKey(flow);
         const existing = this.entries.get(key);
         const ms = endMs(flow);
@@ -273,9 +280,10 @@ export class FlowStore {
 
         // An older record still reports how its connection was handled.
         const verdicts = withVerdict(existing?.verdicts ?? [], flow);
-        const sums = addDeltas(existing?.deltaSums, flow);
         let shown = existing && endMs(existing.flow) > ms ? existing.flow : flow;
-        if (!hasTotals(flow)) {
+        if (counters === 'deltas') {
+            const sums = addDeltas(this.sums.get(key), flow);
+            this.sums.set(key, sums);
             shown = withTotals(shown, sums);
         }
         const shownMs = endMs(shown);
@@ -286,7 +294,6 @@ export class FlowStore {
             lastSeen: Date.now(),
             samples: [],
             verdicts,
-            deltaSums: sums,
         });
         if (!existing || shownMs !== endMs(existing.flow)) {
             this.push({ ms: shownMs, key });
@@ -295,9 +302,21 @@ export class FlowStore {
         while (this.entries.size > this.maxEntries) {
             const oldest = this.oldest();
             if (!oldest) break;
-            this.entries.delete(oldest.key);
-            this.evictionCount++;
+            this.evict(oldest.key);
         }
+    }
+
+    private evict(key: string): void {
+        this.entries.delete(key);
+        this.sums.delete(key);
+        this.evictionCount++;
+    }
+
+    // restartSums makes the delta sums of a live stream start again from the next record of each
+    // key. A live stream that connects again may be sent records it already received, which would
+    // otherwise be counted twice. An entry keeps its totals until its key's next record.
+    restartSums(): void {
+        this.sums.clear();
     }
 
     // oldest returns the item of the entry with the oldest endTs, without removing the entry.
@@ -358,9 +377,9 @@ export class FlowStore {
         }
     }
 
-    upsertBatch(flows: Flow[], finite = false): void {
+    upsertBatch(flows: Flow[], finite = false, counters: FlowCounters = 'totals'): void {
         for (const flow of flows) {
-            this.upsert(flow, finite);
+            this.upsert(flow, finite, counters);
         }
     }
 
@@ -392,6 +411,7 @@ export class FlowStore {
 
     clear(): void {
         this.entries.clear();
+        this.sums.clear();
         this.heap = [];
         this.evictionCount = 0;
     }

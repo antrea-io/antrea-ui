@@ -80,6 +80,29 @@ must:
   them as retryable and reports them as `flow_source_unavailable`. It never
   falls back to another source.
 
+A source reports traffic in one of two ways, which the configuration declares
+as `counters`, since `FlowStreamService` offers no way to discover it. With
+`totals`, the default, each record carries the connection's cumulative
+`octet_total_count` and `packet_total_count`, as the Flow Aggregator's do, and
+the UI shows those of a connection's latest record. With `deltas`, the UI sums
+the delta counters of every record it receives for a connection key, in either
+direction, and shows the sums as the totals. A `deltas` source must:
+
+- Give the delta counters their IPFIX meaning (`octetDeltaCount` and
+  `packetDeltaCount`, IEs 1 and 2, and their reverse IEs under enterprise
+  29305): the traffic since the previous report of the connection.
+- Send each record at most once in a stream. Records may arrive in any order
+  and need not carry totals.
+- Report an inter-Node connection once, not separately from its source Node
+  and its destination Node, unless it correlates the two reports into one
+  record as the Flow Aggregator does.
+
+Otherwise a record is counted twice. The sums cover the records the UI
+received: those within a finite query's `since` and `max_count`, or those of a
+live stream since it last connected, since a stream that reconnects may be
+sent records again. The connection key leaves out the source port, so the sums
+also cover every connection that shares the rest of the key.
+
 The backend sends an SSE completion event only after the successful completion
 of a finite query; EOF at the browser without that event means the query was
 interrupted. That event carries `truncated`: true when the source delivered the

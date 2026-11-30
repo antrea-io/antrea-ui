@@ -61,7 +61,14 @@ only the client connections.
 
 `flowSources` is the complete configuration. Each entry needs a unique `name`,
 an `address` and `capabilities`: `watch` (live streams), `list` (finite queries),
-or both. Entries have no defaults; for example:
+or both. `counters` says how the source reports traffic: `totals` (the
+default), when each record carries the connection's cumulative counters as the
+Flow Aggregator's do, or `deltas`, when records carry only the traffic since
+the previous report. The UI sums the deltas, so the bytes it shows for a
+`deltas` source are the traffic within a finite query's window, or since a
+live stream last connected, across every connection that shares a row; see the
+[flow source contract](../pkg/flowpb/README.md#flow-source-contract).
+`counters` is the only field with a default; for example:
 
 ```yaml
 flowAggregator:

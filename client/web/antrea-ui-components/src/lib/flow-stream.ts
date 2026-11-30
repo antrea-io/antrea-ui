@@ -79,9 +79,10 @@ export interface FlowQueryCompletion { snapshotCount: number; maxCount: number; 
  * record more to detect truncation), known once the query completes, until then it is 0. A
  * finite query is incomplete for any of three reasons: `truncated` is true when the source had
  * more records than `maxCount`; `evicted` is true when the page's store evicted connections
- * during the query, so the oldest are missing or may show partial totals; `droppedCount` is the
- * number of records the source reports it lost, which does not end the query. Narrowing the query with
- * filters or a shorter time window helps in each case. A live stream reports none of the three. */
+ * during the query, so the oldest are missing, and for a source that sends deltas only, may show
+ * partial totals; `droppedCount` is the number of records the source reports it lost, which does
+ * not end the query. Narrowing the query with filters or a shorter time window helps in each
+ * case. A live stream reports none of the three. */
 export const FLOW_QUERY_STATE_EVENT = 'antrea-flow-query-state';
 export interface FlowQueryStateDetail {
     state: 'idle' | 'loading' | 'complete' | 'error';
@@ -122,9 +123,15 @@ export function streamFilterKey(f: FlowStreamFilter): string {
     });
 }
 
+/** How a stream's source reports traffic, as the backend configures it: `totals` when each record
+ * carries the connection's cumulative counters, `deltas` when records carry delta counters only,
+ * the traffic since the previous report of the connection. */
+export type FlowCounters = 'totals' | 'deltas';
+
 export interface FlowStreamCallbacks {
     onCompleted?: (result: FlowQueryCompletion) => void;
-    onFlows: (flows: Flow[]) => void;
+    /** Receives the flows of one or more "flow" events, with how their source reports traffic. */
+    onFlows: (flows: Flow[], counters: FlowCounters) => void;
     onError: (error: Error) => void;
     onDropped?: (droppedCount: number) => void;
     onConnected?: () => void;
@@ -148,7 +155,8 @@ export interface FlowStreamCallbacks {
 }
 
 interface SSEEvent { type: string; data: string; }
-interface SSEFlowEvent { flows: Flow[]; }
+/** `counters` is absent from a backend that predates it, whose sources all send totals. */
+interface SSEFlowEvent { flows: Flow[]; counters?: string; }
 interface SSEDroppedEvent { droppedCount: number; }
 /** The backend's flow-stream error payload (apisv1.FlowStreamErrorEvent). The same shape arrives
  * two ways: as the body of an SSE "error" event once the stream is open, and as the JSON body of
@@ -192,6 +200,8 @@ function buildStreamURL(filter: FlowStreamFilter): string {
 export class FlowStreamClient {
     private abortController: AbortController | null = null;
     private batchBuffer: Flow[] = [];
+    // How the source of the buffered flows reports traffic, from the latest "flow" event.
+    private counters: FlowCounters = 'totals';
     private batchTimer: ReturnType<typeof setInterval> | null = null;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private reconnectAttempts = 0;
@@ -266,7 +276,7 @@ export class FlowStreamClient {
         if (this.batchBuffer.length === 0) return;
         const batch = this.batchBuffer;
         this.batchBuffer = [];
-        this.callbacks.onFlows(batch);
+        this.callbacks.onFlows(batch, this.counters);
     }
 
     /** Stops the client for good, for a failure that retrying cannot fix. Every terminal path goes
@@ -361,6 +371,9 @@ export class FlowStreamClient {
             }
             if (!response.body) throw new Error('Response body is null');
 
+            // The flows still buffered came from the previous connection. They go first, so that a
+            // host that restarts its delta sums on onConnected does not add them to the new sums.
+            this.flushBatch();
             this.callbacks.onConnected?.();
 
             const reader = response.body.getReader();
@@ -450,6 +463,7 @@ export class FlowStreamClient {
                     // empty for a long time without anything being wrong, which is why the
                     // "comment" case below (the backend's periodic keepalive) resets this too.
                     this.reconnectAttempts = 0;
+                    this.counters = payload.counters === 'deltas' ? 'deltas' : 'totals';
                     this.batchBuffer.push(...payload.flows);
                 }
             } else if (event.type === 'comment') {

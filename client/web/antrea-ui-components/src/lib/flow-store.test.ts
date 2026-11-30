@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { describe, expect, test } from 'vitest';
-import { FlowStore } from './flow-store';
+import { FlowStore, entryBitRate } from './flow-store';
 import {
     Flow,
     FlowType,
@@ -309,7 +309,7 @@ test('finite query snapshots preserve the latest total without becoming live rat
     expect(store.getAll()[0].samples).toEqual([]);
 });
 
-describe('FlowStore finite queries from a source that sends deltas only', () => {
+describe('FlowStore with a source that sends deltas only', () => {
     // A record of the connection to dstPort, ended `minute` minutes into the window, that moved
     // `octets` bytes forward and `reverse` back since the previous record.
     function delta(dstPort: number, minute: number, octets: number, reverse = 0): Flow {
@@ -323,11 +323,11 @@ describe('FlowStore finite queries from a source that sends deltas only', () => 
         return flow;
     }
 
-    test('sums the deltas of every record of a connection, newest first', () => {
+    test('a finite query sums the deltas of every record of a connection, newest first', () => {
         const store = new FlowStore();
         const records = [delta(80, 3, 300, 30), delta(80, 2, 200, 20), delta(80, 1, 100, 10)];
 
-        store.upsertBatch(records, true);
+        store.upsertBatch(records, true, 'deltas');
 
         const [entry] = store.getAll();
         expect(store.size()).toBe(1);
@@ -338,13 +338,13 @@ describe('FlowStore finite queries from a source that sends deltas only', () => 
         expect(records[0].stats.octetTotalCount).toBe(0);
     });
 
-    test('sums the same whatever the arrival order', () => {
+    test('a finite query sums the same whatever the arrival order', () => {
         const forward = new FlowStore();
         const backward = new FlowStore();
         const records = [delta(80, 1, 100), delta(80, 2, 200), delta(80, 3, 300)];
 
-        forward.upsertBatch(records, true);
-        backward.upsertBatch([...records].reverse(), true);
+        forward.upsertBatch(records, true, 'deltas');
+        backward.upsertBatch([...records].reverse(), true, 'deltas');
 
         for (const store of [forward, backward]) {
             expect(store.getAll()[0].flow.id).toBe('flow-80-3');
@@ -352,33 +352,48 @@ describe('FlowStore finite queries from a source that sends deltas only', () => 
         }
     });
 
-    test('keeps the latest record when the records carry totals', () => {
+    test('a finite query of a source that sends totals shows the latest record\'s', () => {
         const store = new FlowStore();
         const older = delta(80, 1, 100);
-        older.stats.octetTotalCount = 100;
+        older.stats.octetTotalCount = 150;
         const newer = delta(80, 2, 200);
-        newer.stats.octetTotalCount = 300;
+        newer.stats.octetTotalCount = 350;
 
-        store.upsertBatch([newer, older], true);
+        store.upsertBatch([newer, older], true, 'totals');
 
-        expect(store.getAll()[0].flow.stats.octetTotalCount).toBe(300);
+        expect(store.getAll()[0].flow.stats.octetTotalCount).toBe(350);
     });
 
-    test('a live stream is not summed', () => {
+    test('a live stream shows running sums, whose rate is that of the deltas', () => {
         const store = new FlowStore();
-        store.upsertBatch([delta(80, 1, 100), delta(80, 2, 200)]);
-        expect(store.getAll()[0].flow.stats.octetTotalCount).toBe(0);
-        expect(store.getAll()[0].deltaSums).toBeUndefined();
+
+        store.upsertBatch([delta(80, 1, 100, 10), delta(80, 2, 200, 20)], false, 'deltas');
+
+        const [entry] = store.getAll();
+        expect(entry.flow.stats.octetTotalCount).toBe(300);
+        expect(entry.flow.reverseStats.octetTotalCount).toBe(30);
+        // 220 bytes over the 60s between the two records.
+        expect(entryBitRate(entry)).toBeCloseTo(220 * 8 / 60);
+    });
+
+    test('a live stream sums again from the next record after restartSums', () => {
+        const store = new FlowStore();
+        store.upsertBatch([delta(80, 1, 100), delta(80, 2, 200)], false, 'deltas');
+
+        store.restartSums();
+        store.upsertBatch([delta(80, 3, 50)], false, 'deltas');
+
+        expect(store.getAll()[0].flow.stats.octetTotalCount).toBe(50);
     });
 
     test.each([
         ['newest first', [5, 4, 3, 2, 1]],
         ['oldest first', [1, 2, 3, 4, 5]],
         ['in no order', [3, 5, 1, 4, 2]],
-    ])('keeps the newest connections when full, with records arriving %s', (_, minutes) => {
+    ])('a full finite query keeps the newest connections, with records arriving %s', (_, minutes) => {
         const store = new FlowStore(2);
 
-        store.upsertBatch(minutes.map(m => delta(1000 + m, m, 10)), true);
+        store.upsertBatch(minutes.map(m => delta(1000 + m, m, 10)), true, 'deltas');
 
         expect(store.getAll().map(e => e.flow.id).sort()).toEqual(['flow-1004-4', 'flow-1005-5']);
         expect(store.getEvictionCount()).toBe(3);
@@ -388,13 +403,31 @@ describe('FlowStore finite queries from a source that sends deltas only', () => 
     test('records of a stored connection still add to its sums when the store is full', () => {
         const store = new FlowStore(2);
 
-        store.upsertBatch([delta(1, 5, 50), delta(2, 4, 40), delta(3, 1, 10), delta(1, 3, 30), delta(2, 2, 20)], true);
+        store.upsertBatch([delta(1, 5, 50), delta(2, 4, 40), delta(3, 1, 10), delta(1, 3, 30), delta(2, 2, 20)], true, 'deltas');
 
         const byPort = new Map(store.getAll().map(e => [e.flow.transport.destinationPort, e]));
         expect(byPort.get(1)!.flow.stats.octetTotalCount).toBe(80);
         expect(byPort.get(2)!.flow.stats.octetTotalCount).toBe(60);
         expect(byPort.has(3)).toBe(false);
         expect(store.getEvictionCount()).toBe(1);
+    });
+
+    test('a connection evicted and stored again sums from its next record', () => {
+        const store = new FlowStore(1);
+
+        store.upsertBatch([delta(1, 1, 10), delta(2, 2, 20), delta(1, 3, 30)], true, 'deltas');
+
+        expect(store.getAll().map(e => [e.flow.transport.destinationPort, e.flow.stats.octetTotalCount])).toEqual([[1, 30]]);
+    });
+
+    test('clear forgets the sums', () => {
+        const store = new FlowStore();
+        store.upsertBatch([delta(1, 1, 10)], true, 'deltas');
+
+        store.clear();
+        store.upsertBatch([delta(1, 2, 20)], true, 'deltas');
+
+        expect(store.getAll()[0].flow.stats.octetTotalCount).toBe(20);
     });
 
     test('stays correct when records keep updating the same connections', () => {
@@ -405,18 +438,10 @@ describe('FlowStore finite queries from a source that sends deltas only', () => 
         }
         records.push(delta(9, 0, 1));
 
-        store.upsertBatch(records, true);
+        store.upsertBatch(records, true, 'deltas');
 
         expect(store.size()).toBe(3);
         expect(store.getAll().map(e => e.flow.transport.destinationPort).sort()).toEqual([1, 2, 3]);
         expect(store.getAll()[0].flow.stats.octetTotalCount).toBe(120);
-    });
-
-    test('clear forgets the eviction order', () => {
-        const store = new FlowStore(1);
-        store.upsertBatch([delta(1, 5, 1), delta(2, 1, 1)], true);
-        store.clear();
-        store.upsertBatch([delta(3, 1, 1), delta(4, 2, 1)], true);
-        expect(store.getAll().map(e => e.flow.transport.destinationPort)).toEqual([4]);
     });
 });

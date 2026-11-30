@@ -124,8 +124,8 @@ function sseResponse(chunks: string[], status = 200): Response {
     return new Response(stream, { status });
 }
 
-function flowEventChunk(flows: Flow[]): string {
-    return `event: flow\ndata: ${JSON.stringify({ flows })}\n\n`;
+function flowEventChunk(flows: Flow[], counters?: 'totals' | 'deltas'): string {
+    return `event: flow\ndata: ${JSON.stringify({ flows, counters })}\n\n`;
 }
 
 /** Ticks an option of the open filter menu by its label. */
@@ -3990,6 +3990,50 @@ describe('flowQuery', () => {
     });
 });
 
+describe('a source that sends deltas only', () => {
+    // A record without totals that moved `octets` bytes forward, and a tenth of that back, since
+    // the previous record of its connection.
+    function deltaRecord(id: string, endTs: string, octets: number): Flow {
+        const flow = makeFlow({ id });
+        return {
+            ...flow, endTs,
+            stats: { ...flow.stats, packetTotalCount: 0, octetTotalCount: 0, octetDeltaCount: octets },
+            reverseStats: { ...flow.reverseStats, packetTotalCount: 0, octetTotalCount: 0, octetDeltaCount: octets / 10 },
+        };
+    }
+    const entries = (page: AntreaFlowVisibilityPage) => (page as unknown as { _entries: FlowEntry[] })._entries;
+
+    test('a finite query streaming newest first shows the summed deltas', async () => {
+        const page = await mount(async () => sseResponse([]));
+        vi.mocked(fetch).mockImplementation(async () => finiteResponse([
+            flowEventChunk([
+                deltaRecord('c', '2026-03-25T00:03:00Z', 300),
+                deltaRecord('b', '2026-03-25T00:02:00Z', 200),
+                deltaRecord('a', '2026-03-25T00:01:00Z', 100),
+            ], 'deltas'),
+            FINITE_COMPLETE,
+        ]));
+        await setQuery(page, { follow: false });
+        expect(entries(page)).toHaveLength(1);
+        expect(entries(page)[0].flow.id).toBe('c');
+        expect(entries(page)[0].flow.stats.octetTotalCount).toBe(600);
+        expect(entries(page)[0].flow.reverseStats.octetTotalCount).toBe(60);
+    });
+
+    test('a live stream that reconnects does not count a record sent again twice', async () => {
+        const record = deltaRecord('a', '2026-03-25T00:01:00Z', 100);
+        let streams = 0;
+        // The first connection ends after the record; the second sends it again.
+        const page = await mount(async () => ++streams === 1
+            ? finiteResponse([flowEventChunk([record], 'deltas')])
+            : sseResponse([flowEventChunk([record], 'deltas')]));
+        await vi.advanceTimersByTimeAsync(2000);
+        await page.updateComplete;
+        expect(streams).toBe(2);
+        expect(entries(page)[0].flow.stats.octetTotalCount).toBe(100);
+    });
+});
+
 describe('flow query state event', () => {
     function collect(page: AntreaFlowVisibilityPage): FlowQueryStateDetail[] {
         const seen: FlowQueryStateDetail[] = [];
@@ -4013,17 +4057,20 @@ describe('flow query state event', () => {
         expect(seen.at(-1)).toEqual({ state: 'complete', snapshotCount: 2, maxCount: 10000, truncated: false, evicted: false, droppedCount: 0 });
     });
 
-    test('reports and warns about a truncated result', async () => {
+    test.each([
+        ['totals', 'older'],
+        ['deltas', 'partial'],
+    ] as const)('reports and warns about a truncated result of a source that sends %s', async (counters, totals) => {
         const page = await mount(async () => sseResponse([]));
         const seen = collect(page);
         vi.mocked(fetch).mockImplementation(async () => finiteResponse([
-            flowEventChunk([makeFlow()]),
+            flowEventChunk([makeFlow()], counters),
             'event: complete\ndata: {"snapshotCount":1,"maxCount":1,"truncated":true}\n\n',
         ]));
         await setQuery(page, { follow: false, maxCount: 1 });
         expect(seen.at(-1)).toMatchObject({ state: 'complete', maxCount: 1, truncated: true, evicted: false });
         expect(page.shadowRoot!.textContent).toContain('Result truncated at 1 records');
-        expect(page.shadowRoot!.textContent).toContain('some connections may be missing or show partial totals');
+        expect(page.shadowRoot!.textContent).toContain(`some connections may be missing or show ${totals} totals.`);
         expect(page.shadowRoot!.textContent).toContain('Narrow the query with filters or a shorter time window');
     });
 
@@ -4040,42 +4087,19 @@ describe('flow query state event', () => {
         expect(page.shadowRoot!.querySelector('.status-row .warn')?.textContent).toBe('5 flow records dropped by the source');
     });
 
-    test('shows the summed deltas of a source that sends no totals, streaming newest first', async () => {
-        const page = await mount(async () => sseResponse([]));
-        const record = (id: string, endTs: string, octets: number) => {
-            const flow = makeFlow({ id });
-            return {
-                ...flow, endTs,
-                stats: { ...flow.stats, packetTotalCount: 0, octetTotalCount: 0, octetDeltaCount: octets },
-                reverseStats: { ...flow.reverseStats, packetTotalCount: 0, octetTotalCount: 0, octetDeltaCount: octets / 10 },
-            };
-        };
-        vi.mocked(fetch).mockImplementation(async () => finiteResponse([
-            flowEventChunk([
-                record('c', '2026-03-25T00:03:00Z', 300),
-                record('b', '2026-03-25T00:02:00Z', 200),
-                record('a', '2026-03-25T00:01:00Z', 100),
-            ]),
-            FINITE_COMPLETE,
-        ]));
-        await setQuery(page, { follow: false });
-        const entries = (page as unknown as { _entries: FlowEntry[] })._entries;
-        expect(entries).toHaveLength(1);
-        expect(entries[0].flow.id).toBe('c');
-        expect(entries[0].flow.stats.octetTotalCount).toBe(600);
-        expect(entries[0].flow.reverseStats.octetTotalCount).toBe(60);
-    });
-
-    test('reports and warns when the store evicted connections during a finite query', async () => {
+    test.each([
+        ['totals', 'the oldest connections are missing.'],
+        ['deltas', 'the oldest connections are missing or show partial totals.'],
+    ] as const)('reports and warns when the store evicted connections of a source that sends %s', async (counters, warning) => {
         const page = await mount(async () => sseResponse([]));
         const seen = collect(page);
         (page as unknown as { _store: FlowStore })._store = new FlowStore(1);
         vi.mocked(fetch).mockImplementation(async () => finiteResponse([
-            flowEventChunk([makeFlow(), makeFlow({ srcIP: '10.0.0.9' })]), FINITE_COMPLETE,
+            flowEventChunk([makeFlow(), makeFlow({ srcIP: '10.0.0.9' })], counters), FINITE_COMPLETE,
         ]));
         await setQuery(page, { follow: false });
         expect(seen.at(-1)).toMatchObject({ state: 'complete', truncated: false, evicted: true });
-        expect(page.shadowRoot!.textContent).toContain('the oldest connections are missing or show partial totals');
+        expect(page.shadowRoot!.textContent).toContain(warning);
         expect(page.shadowRoot!.textContent).not.toContain('oldest entries evicted');
     });
 
