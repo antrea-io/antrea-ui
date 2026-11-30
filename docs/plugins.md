@@ -1091,9 +1091,9 @@ Overview and Flow Visibility, with the same default order, URL handling and
 last-scope bookkeeping. It renders into its own shadow root, so it needs none
 of your styles, and handles communication with the host itself. Pass it the
 `locationSearch` the host gave your element. When `resources` is omitted, the
-React host uses the route's `requires.resources`; pass an array or `{ anyOf: [...] }`
-to override that declaration, for example when switching between watching and
-listing. Listen for
+React host uses the `requires.resources` of your route or Overview tab; pass an
+array or `{ anyOf: [...] }` to override that declaration, for example when
+switching between watching and listing. Listen for
 `antrea-namespace-scope-state`, whose `detail` is the state (`scope`, `source`,
 `access`, `error`, `note`, `offerAll`). It bubbles but is not composed, so it
 stays inside your shadow root:
@@ -1151,8 +1151,8 @@ changes or the page disconnects.
 
 For a picker of your own, or a page that uses no Lit, `namespaceScope().create({
 target, resources })` from the SDK gives the same logic without the element.
-Its optional `resources` overrides the route declaration just as the element's
-property does; `setResources(undefined)` restores the route's permissions. Call
+Its optional `resources` overrides the page's declaration just as the element's
+property does; `setResources(undefined)` restores the page's declared permissions. Call
 `setLocationSearch()` with each `locationSearch`, `subscribe()` for the state,
 `select()` for a choice and `dispose()` when the page goes away. Call
 `setResources()` when the permissions change, for example when switching

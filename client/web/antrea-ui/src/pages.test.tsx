@@ -322,6 +322,39 @@ describe('OverviewPage', () => {
             expect(el.locationSearch).toBe('?tab=security&namespace=ns-a');
         });
 
+        test.each(['allowed', 'denied', 'unknown'] as const)('uses the tab declaration for a %s verdict when resources are omitted', async verdict => {
+            const form = (verdict === 'denied' ? 'anyOf' : 'headless') as 'anyOf' | 'headless';
+            class PickerTabElement extends HTMLElement {
+                private readonly scope = document.createElement('antrea-namespace-scope');
+                constructor() {
+                    super();
+                    this.attachShadow({ mode: 'open' }).appendChild(this.scope);
+                }
+                set locationSearch(search: string) { this.scope.locationSearch = search; }
+                get picker() { return this.scope; }
+            }
+            const tag = `antrea-test-picker-tab-${verdict}`;
+            customElements.define(tag, PickerTabElement);
+            const access: AccessSummary = {
+                ...granted, namespaces: ['ns-a'],
+                rules: {
+                    resourceRules: verdict === 'allowed' ? [listPods] : [],
+                    nonResourceRules: [], incomplete: verdict === 'unknown',
+                },
+            };
+            const pods = [{ group: '', resource: 'pods', verb: 'list' }];
+            const tab: LandingPageTab = {
+                id: 'picker', label: 'Picker', tag,
+                access: [{ namespaceScope: true, resources: form === 'anyOf' ? { anyOf: pods } : pods }],
+            };
+            renderOverview({ summary: access, tabs: [tab], entry: '/overview?tab=picker' });
+            await waitFor(() => expect(document.querySelector(tag)).not.toBeNull());
+            const page = document.querySelector(tag) as PickerTabElement;
+            await waitFor(() => expect(page.picker.scope?.access?.clusterWide).toBe(verdict));
+            expect(page.picker.scope?.scope).toEqual(verdict === 'allowed' ? { kind: 'all' } : { kind: 'namespace', namespace: 'ns-a' });
+            expect(page.picker.scope?.offerAll).toBe(verdict !== 'denied');
+        });
+
         test('falls back to the built-in tab for an id nothing registered', async () => {
             renderOverview({ tabs: pluginTabs, entry: '/overview?tab=nope' });
             await waitFor(() => expect(document.querySelector('antrea-overview-page')).not.toBeNull());

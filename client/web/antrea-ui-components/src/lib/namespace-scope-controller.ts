@@ -280,7 +280,7 @@ export function createNamespaceScope(options: NamespaceScopeControllerOptions): 
     }
 
     function replaceResources(next: NamespaceScopeResources | undefined): boolean {
-        // Remember an explicit override even when it equals the current route declaration.
+        // Remember an explicit override even when it equals the current page declaration.
         resources = next;
         const nextKey = resourcesKey(resources ?? adapter?.getResources?.());
         if (nextKey === resourceKey) return false;

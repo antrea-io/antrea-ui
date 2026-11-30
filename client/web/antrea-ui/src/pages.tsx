@@ -142,8 +142,6 @@ export function OverviewPage({ pluginTabs = NO_PLUGIN_TABS }: { pluginTabs?: Lan
         ? sessionIdentity({ mode: sessionInfo.mode, username: sessionInfo.username }).name
         : undefined;
 
-    const { ref } = useNamespaceScope();
-
     // A tab gated by `requires` (see plugins.ts) is left out for users who don't meet it; a ?tab=
     // naming it then falls back to the built-in tab, like an unknown id.
     const tabs: OverviewTab[] = [
@@ -151,6 +149,10 @@ export function OverviewPage({ pluginTabs = NO_PLUGIN_TABS }: { pluginTabs?: Lan
         ...pluginTabs.filter(tab => allowsPluginItem({ summary, loaded }, tab.access)),
     ];
     const activeTab = tabs.find(t => t.id === searchParams.get('tab')) ?? tabs[0];
+    // A plugin tab that renders the Namespace picker without its own `resources` gets the ones its
+    // `requires` declares, as a route does. The built-in tab declares none.
+    const activePluginTab = pluginTabs.find(t => t.id === activeTab.id);
+    const { ref } = useNamespaceScope(declaredScopeResources(activePluginTab?.access));
 
     return (
         <RequirePermission allowed={canViewOverview(summary)} loaded={loaded}>
@@ -210,6 +212,14 @@ export function SupportBundlePage() {
             <antrea-support-bundle-page ref={ref} />
         </RequirePermission>
     );
+}
+
+// The permissions a Namespace-aware plugin page or tab declares in `requires`, which the picker
+// judges the cluster-wide verdict by when the plugin passes none of its own.
+function declaredScopeResources(access?: readonly PluginAccessRequirement[]): NamespaceScopeResources | undefined {
+    const declared = access?.find(requirement => requirement.namespaceScope)?.resources;
+    // Namespace-aware declarations accept only an array or anyOf; registration rejects allOf.
+    return Array.isArray(declared) || declared && 'anyOf' in declared ? declared : undefined;
 }
 
 // What a Namespace-aware page needs from its host. The page keeps its scope in the query string
@@ -353,9 +363,6 @@ function PluginElement({ tag }: { tag: string }) {
 // The element is handed the query string (`locationSearch`) like a built-in Namespace-aware page,
 // and may report a scope change or choice with SCOPE_CHANGE_EVENT and SCOPE_CHOSEN_EVENT.
 function NamespaceAwarePluginElement({ tag, access }: { tag: string, access?: readonly PluginAccessRequirement[] }) {
-    const declared = access?.find(requirement => requirement.namespaceScope)?.resources;
-    // Namespace-aware declarations accept only an array or anyOf; registration rejects allOf.
-    const resources = Array.isArray(declared) || declared && 'anyOf' in declared ? declared : undefined;
-    const { ref } = useNamespaceScope(resources);
+    const { ref } = useNamespaceScope(declaredScopeResources(access));
     return React.createElement(tag, { ref });
 }
