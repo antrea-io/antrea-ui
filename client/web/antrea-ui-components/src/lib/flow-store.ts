@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { Flow, connectionKey } from './flow-types.js';
+import { Flow, NetworkPolicyRuleAction, NetworkPolicyType, connectionKey } from './flow-types.js';
 
 const DEFAULT_MAX_ENTRIES = 10_000;
 
@@ -36,14 +36,56 @@ export interface FlowSample {
     bytes: number;
 }
 
+/** The policy that a record reports for one direction of a connection. */
+export interface PolicyVerdict {
+    name: string;
+    type: NetworkPolicyType;
+    action: NetworkPolicyRuleAction;
+}
+
+/** The pair of ingress and egress policies that one record carries. */
+export interface FlowVerdict {
+    ingress: PolicyVerdict;
+    egress: PolicyVerdict;
+}
+
 export interface FlowEntry {
     key: string;
+    // flow is the latest record for the key: bytes, rate and endpoints come from it.
     flow: Flow;
     firstSeen: number;
     lastSeen: number;
     // samples holds recent (endTs, cumulative-bytes) observations within RATE_WINDOW_MS,
     // used to derive the sliding-window bit rate (see entryBitRate).
     samples: FlowSample[];
+    // verdicts holds each distinct verdict that a record for this key has carried, in the order
+    // first received. The key masks the source port, so the connections it covers can each be
+    // handled by a different policy, and a later record does not replace an earlier verdict.
+    // Verdicts are never removed while the entry lives: after a policy change, the old verdict
+    // stays until the store is cleared (the Clear button, or any change to the stream request)
+    // or the entry is evicted. This is deliberate. Keeping only the latest verdict would hide a
+    // denial seen on another connection under the same key, and expiring entries would empty the
+    // live view between bursts on a quiet cluster.
+    verdicts: FlowVerdict[];
+}
+
+function flowVerdict({ k8s }: Flow): FlowVerdict {
+    return {
+        ingress: { name: k8s.ingressNetworkPolicyName, type: k8s.ingressNetworkPolicyType, action: k8s.ingressNetworkPolicyRuleAction },
+        egress: { name: k8s.egressNetworkPolicyName, type: k8s.egressNetworkPolicyType, action: k8s.egressNetworkPolicyRuleAction },
+    };
+}
+
+function samePolicy(a: PolicyVerdict, b: PolicyVerdict): boolean {
+    return a.name === b.name && a.type === b.type && a.action === b.action;
+}
+
+// withVerdict returns verdicts with the verdict of flow appended, or verdicts itself if it
+// already holds that verdict.
+function withVerdict(verdicts: FlowVerdict[], flow: Flow): FlowVerdict[] {
+    const verdict = flowVerdict(flow);
+    const known = verdicts.some(v => samePolicy(v.ingress, verdict.ingress) && samePolicy(v.egress, verdict.egress));
+    return known ? verdicts : [...verdicts, verdict];
 }
 
 // entryBitRate returns the connection's throughput in bits/sec over the sliding window,
@@ -125,7 +167,12 @@ export class FlowStore {
         const existing = this.entries.get(key);
         const now = Date.now();
 
-        if (finite && existing && Date.parse(existing.flow.endTs) > Date.parse(flow.endTs)) return;
+        const verdicts = withVerdict(existing?.verdicts ?? [], flow);
+        // An older record still reports how its connection was handled.
+        if (finite && existing && Date.parse(existing.flow.endTs) > Date.parse(flow.endTs)) {
+            existing.verdicts = verdicts;
+            return;
+        }
 
         if (existing) {
             this.entries.delete(key);
@@ -137,6 +184,7 @@ export class FlowStore {
             firstSeen: existing ? existing.firstSeen : now,
             lastSeen: now,
             samples: finite ? [] : nextSamples(existing ? existing.samples : [], flow),
+            verdicts,
         };
         this.entries.set(key, entry);
 

@@ -33,7 +33,7 @@ export type {
 } from './pages/antrea-flow-visibility-page.js';
 export type { ScopeChangeDetail, ScopeChosenDetail } from './lib/namespace-scope.js';
 export { SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT, ALL_NAMESPACES_PARAM_VALUE } from './lib/namespace-scope.js';
-export type { FlowEntry } from './lib/flow-store.js';
+export type { FlowEntry, FlowVerdict, PolicyVerdict } from './lib/flow-store.js';
 export { FLOW_QUERY_STATE_EVENT } from './lib/flow-stream.js';
 export type { FlowQuery, FlowQueryStateDetail } from './lib/flow-stream.js';
 export { AntreaLoginPage } from './pages/antrea-login-page.js';

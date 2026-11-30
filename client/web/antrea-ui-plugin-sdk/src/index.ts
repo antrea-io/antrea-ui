@@ -29,11 +29,16 @@
 //
 // EdgeSelection.sourceKind and targetKind identify the node kind at each end of the edge.
 // Plugins running on older hosts may receive a selection without these fields.
+// FlowEntry.verdicts lists each distinct pair of ingress and egress policies reported for the
+// entry. Older hosts do not set it, so a plugin that reads it needs `compatibleAntreaUI` raised to
+// the release that adds it.
 // EdgeSelection/FlowEntry-derived and access types are re-exported from @antrea/ui-components
 // (a peer dependency, types-only — nothing from it ends up in your plugin's bundle) so you don't
 // hand-roll the shape the host expects.
 
-export type { EdgeSelection, EdgeExtraRenderer, FlowEntry, FlowTableColumn, FlowTableColumnsProcessor } from '@antrea/ui-components';
+export type {
+    EdgeSelection, EdgeExtraRenderer, FlowEntry, FlowVerdict, PolicyVerdict, FlowTableColumn, FlowTableColumnsProcessor,
+} from '@antrea/ui-components';
 export type {
     AccessSummary, NamespaceAccessSummary, ResourceQuery, Verdict, PluginAccessRequirement,
     PluginResourceRequirement, PluginHostAccess, NamespaceScope, NamespaceScopeState, NamespaceScopeOptions,

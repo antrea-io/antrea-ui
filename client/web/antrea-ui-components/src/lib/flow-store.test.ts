@@ -79,6 +79,22 @@ function makeFlow(dstIP: string, dstPort: number, proto: number = 6): Flow {
     };
 }
 
+// withPolicies gives flow an ingress and an egress policy, both with action.
+function withPolicies(flow: Flow, action: NetworkPolicyRuleAction): Flow {
+    Object.assign(flow.k8s, {
+        ingressNetworkPolicyType: NetworkPolicyType.K8s, ingressNetworkPolicyName: 'in', ingressNetworkPolicyRuleAction: action,
+        egressNetworkPolicyType: NetworkPolicyType.ANP, egressNetworkPolicyName: 'out', egressNetworkPolicyRuleAction: action,
+    });
+    return flow;
+}
+
+function verdict(action: NetworkPolicyRuleAction) {
+    return {
+        ingress: { name: 'in', type: NetworkPolicyType.K8s, action },
+        egress: { name: 'out', type: NetworkPolicyType.ANP, action },
+    };
+}
+
 describe('FlowStore', () => {
     test('upsert inserts a new entry', () => {
         const store = new FlowStore();
@@ -121,6 +137,52 @@ describe('FlowStore', () => {
         store.upsertBatch([newer, older]);
 
         expect(store.getAll().map(e => e.flow.id)).toEqual(['older']);
+    });
+
+    test.each([false, true])('an entry keeps each distinct verdict once while the latest record supplies the flow (finite=%s)', finite => {
+        const store = new FlowStore();
+        const allowed = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Allow);
+        const dropped = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Drop);
+        dropped.transport.sourcePort = 54321;
+        const latest = { ...allowed, id: 'latest', transport: { ...allowed.transport, sourcePort: 60000 } };
+
+        store.upsertBatch([allowed, dropped, latest], finite);
+
+        const [entry] = store.getAll();
+        expect(store.size()).toBe(1);
+        expect(entry.flow).toBe(latest);
+        expect(entry.verdicts).toEqual([verdict(NetworkPolicyRuleAction.Allow), verdict(NetworkPolicyRuleAction.Drop)]);
+    });
+
+    test('a finite query keeps the verdict of a record older than the entry', () => {
+        const store = new FlowStore();
+        const newer = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Allow);
+        newer.endTs = '2026-03-25T00:05:00Z';
+        const older = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Reject);
+
+        store.upsertBatch([newer, older], true);
+
+        const [entry] = store.getAll();
+        expect(entry.flow).toBe(newer);
+        expect(entry.verdicts).toEqual([verdict(NetworkPolicyRuleAction.Allow), verdict(NetworkPolicyRuleAction.Reject)]);
+    });
+
+    test.each([
+        ['ingress name', (f: Flow) => { f.k8s.ingressNetworkPolicyName = 'other'; }],
+        ['ingress type', (f: Flow) => { f.k8s.ingressNetworkPolicyType = NetworkPolicyType.ACNP; }],
+        ['ingress action', (f: Flow) => { f.k8s.ingressNetworkPolicyRuleAction = NetworkPolicyRuleAction.Drop; }],
+        ['egress name', (f: Flow) => { f.k8s.egressNetworkPolicyName = 'other'; }],
+        ['egress type', (f: Flow) => { f.k8s.egressNetworkPolicyType = NetworkPolicyType.ACNP; }],
+        ['egress action', (f: Flow) => { f.k8s.egressNetworkPolicyRuleAction = NetworkPolicyRuleAction.Drop; }],
+    ])('records that differ only in %s carry distinct verdicts', (_, change) => {
+        const store = new FlowStore();
+        const first = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Allow);
+        const second = structuredClone(first);
+        change(second);
+
+        store.upsertBatch([first, second]);
+
+        expect(store.getAll()[0].verdicts).toHaveLength(2);
     });
 
     test('upsert with same connection key deduplicates', () => {
