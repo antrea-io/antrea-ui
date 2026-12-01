@@ -377,9 +377,9 @@ func TestValidateFlowSources(t *testing.T) {
 		}},
 		{name: "counters", sources: func() []FlowSourceConfig {
 			totals, deltas := valid(), valid()
-			totals.Counters = FlowSourceCountersTotals
+			totals.Counters = apisv1.FlowCountersTotals
 			deltas.Name = "flow-history"
-			deltas.Counters = FlowSourceCountersDeltas
+			deltas.Counters = apisv1.FlowCountersDeltas
 			return []FlowSourceConfig{totals, deltas}
 		}},
 		{name: "unknown counters", wantErr: "unknown counters \"delta\"", sources: func() []FlowSourceConfig {
@@ -422,17 +422,6 @@ func TestFlowSourceHasCapability(t *testing.T) {
 	source := FlowSourceConfig{Capabilities: []string{FlowSourceCapabilityList}}
 	assert.True(t, source.HasCapability(FlowSourceCapabilityList))
 	assert.False(t, source.HasCapability(FlowSourceCapabilityWatch))
-}
-
-func TestFlowSourceSendsDeltas(t *testing.T) {
-	for counters, want := range map[string]bool{
-		"":                       false,
-		FlowSourceCountersTotals: false,
-		FlowSourceCountersDeltas: true,
-	} {
-		source := FlowSourceConfig{Counters: counters}
-		assert.Equal(t, want, source.SendsDeltas(), "counters %q", counters)
-	}
 }
 
 func loadConfigFromJSON(t *testing.T, content string) (*Config, error) {

@@ -19,6 +19,8 @@ import type { FlowCounters } from './flow-stream.js';
 
 const DEFAULT_MAX_ENTRIES = 10_000;
 
+const NO_TRAFFIC = { packets: 0, octets: 0, reversePackets: 0, reverseOctets: 0 };
+
 // RATE_WINDOW_MS is the length of the sliding window used to compute the bit rate.
 // It is measured against each flow's own endTs (cluster clock), not the wall-clock time
 // at which records are received, so the gRPC stream backfilling many historical records
@@ -199,7 +201,8 @@ function nextSamples(existing: FlowSample[], flow: Flow): FlowSample[] {
  * For a source that sends deltas only, an entry's totals are the sums of the delta counters of
  * the key's records the store received: in a finite query, every record within the query, and in
  * a live stream, every record since the stream last connected (see restartSums). As the key masks
- * the source port, the sums cover every connection that shares it. A source that sends totals
+ * the source port, the sums cover every connection that shares it. Evicting an entry drops its
+ * sums, so a key stored again shows only the records received since. A source that sends totals
  * shows those of the latest record instead, which belong to one connection.
  */
 export class FlowStore {
@@ -312,11 +315,23 @@ export class FlowStore {
         this.evictionCount++;
     }
 
-    // restartSums makes the delta sums of a live stream start again from the next record of each
-    // key. A live stream that connects again may be sent records it already received, which would
-    // otherwise be counted twice. An entry keeps its totals until its key's next record.
-    restartSums(): void {
+    // restartSums makes the delta sums of a live stream start again from zero. A live stream that
+    // connects again may be sent records it already received, which would otherwise be counted
+    // twice. The entries of those keys show zero totals until their next records, and their rates
+    // start over, so that every row covers the same window. An entry of a source that sends totals
+    // is unchanged. It returns whether any entry changed.
+    restartSums(): boolean {
+        let changed = false;
+        for (const key of this.sums.keys()) {
+            const entry = this.entries.get(key);
+            if (entry) {
+                // Setting an existing key keeps its place in the least-recently-used order.
+                this.entries.set(key, { ...entry, flow: withTotals(entry.flow, NO_TRAFFIC), samples: [] });
+                changed = true;
+            }
+        }
         this.sums.clear();
+        return changed;
     }
 
     // oldest returns the item of the entry with the oldest endTs, without removing the entry.

@@ -465,8 +465,9 @@ hostAliases: []
 # `totals` (the default) when each record carries the connection's cumulative counters, as the
 # Flow Aggregator's do, or `deltas` when records carry only the traffic since the previous report,
 # which the UI sums: the bytes shown are then the traffic within a finite query's window, or since
-# a live stream last connected, across every connection that shares a row (see the flow source
-# contract in pkg/flowpb/README.md); `address` is the gRPC address (host:port);
+# a live stream last connected, across every connection that shares a row, and a connection
+# evicted when the UI's store is full and seen again shows only the traffic since (see the flow
+# source contract in pkg/flowpb/README.md); `address` is the gRPC address (host:port);
 # `namespace` and `caConfigMap` locate a ConfigMap (key `ca.crt`) with the CA used to verify the
 # server, `namespace` is required when `caConfigMap` is set, and the chart grants the UI
 # `get`, `list` and `watch` on that ConfigMap unless `insecureSkipVerify` is set (leaving both empty

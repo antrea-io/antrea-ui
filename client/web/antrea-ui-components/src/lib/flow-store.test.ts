@@ -376,14 +376,26 @@ describe('FlowStore with a source that sends deltas only', () => {
         expect(entryBitRate(entry)).toBeCloseTo(220 * 8 / 60);
     });
 
-    test('a live stream sums again from the next record after restartSums', () => {
+    test('after restartSums a live stream shows zero totals and no rate, then sums again', () => {
         const store = new FlowStore();
-        store.upsertBatch([delta(80, 1, 100), delta(80, 2, 200)], false, 'deltas');
+        store.upsertBatch([delta(80, 1, 100), delta(80, 2, 200), delta(81, 1, 40)], false, 'deltas');
+        const shown = () => store.getAll().map(e => [e.flow.transport.destinationPort, e.flow.stats.octetTotalCount, entryBitRate(e)]);
 
-        store.restartSums();
+        expect(store.restartSums()).toBe(true);
+        expect(shown()).toEqual([[80, 0, 0], [81, 0, 0]]);
+
         store.upsertBatch([delta(80, 3, 50)], false, 'deltas');
+        expect(shown()).toEqual([[81, 0, 0], [80, 50, 0]]);
+    });
 
-        expect(store.getAll()[0].flow.stats.octetTotalCount).toBe(50);
+    test('restartSums leaves the entries of a source that sends totals as they are', () => {
+        const store = new FlowStore();
+        const flow = delta(80, 1, 100);
+        flow.stats.octetTotalCount = 500;
+        store.upsertBatch([flow], false, 'totals');
+
+        expect(store.restartSums()).toBe(false);
+        expect(store.getAll()[0].flow.stats.octetTotalCount).toBe(500);
     });
 
     test.each([

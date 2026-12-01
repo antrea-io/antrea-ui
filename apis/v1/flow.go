@@ -191,7 +191,8 @@ const (
 	// FlowCountersTotals means each record carries the connection's cumulative counters.
 	FlowCountersTotals = "totals"
 	// FlowCountersDeltas means records carry delta counters only, the traffic since the previous
-	// report of the connection, so a client sums them.
+	// report of the connection, so a client sums them. A source configured this way must follow
+	// the rules of the flow source contract in pkg/flowpb/README.md.
 	FlowCountersDeltas = "deltas"
 )
 

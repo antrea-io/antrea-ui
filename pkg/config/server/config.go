@@ -98,17 +98,6 @@ const (
 	FlowSourceCapabilityList = "list"
 )
 
-// How a flow source reports the traffic of a connection in its records.
-const (
-	// FlowSourceCountersTotals means each record carries the cumulative counters of the
-	// connection (octetTotalCount and packetTotalCount), as the Flow Aggregator's do.
-	FlowSourceCountersTotals = "totals"
-	// FlowSourceCountersDeltas means records carry delta counters only: the traffic since the
-	// previous report of the connection. The UI sums them, so a source declared this way must
-	// follow the rules of the flow source contract in pkg/flowpb/README.md.
-	FlowSourceCountersDeltas = "deltas"
-)
-
 // FlowSourceConfig is an endpoint implementing FlowStreamService, such as the Flow Aggregator.
 // FlowStreamService offers no discovery, so the capabilities the UI may use are configured.
 // A source in the list is enabled.
@@ -118,8 +107,8 @@ type FlowSourceConfig struct {
 	// Capabilities lists what the source serves: FlowSourceCapabilityWatch and/or
 	// FlowSourceCapabilityList. At least one is required.
 	Capabilities []string
-	// Counters is how the source reports traffic: FlowSourceCountersTotals, the default when
-	// empty, or FlowSourceCountersDeltas. FlowStreamService offers no way to discover it.
+	// Counters is how the source reports traffic: apisv1.FlowCountersTotals, the default when
+	// empty, or apisv1.FlowCountersDeltas. FlowStreamService offers no way to discover it.
 	Counters string
 	Address  string
 	// CAConfigMap is the name of the ConfigMap (in Namespace) containing the CA
@@ -146,11 +135,6 @@ type FlowSourceConfig struct {
 // HasCapability reports whether the source declares the given capability.
 func (c *FlowSourceConfig) HasCapability(capability string) bool {
 	return slices.Contains(c.Capabilities, capability)
-}
-
-// SendsDeltas reports whether the source is declared to send delta counters only.
-func (c *FlowSourceConfig) SendsDeltas() bool {
-	return c.Counters == FlowSourceCountersDeltas
 }
 
 type Config struct {
@@ -433,9 +417,9 @@ func validateFlowSources(sources []FlowSourceConfig) error {
 					i, source.Name, capability, FlowSourceCapabilityWatch, FlowSourceCapabilityList)
 			}
 		}
-		if source.Counters != "" && source.Counters != FlowSourceCountersTotals && source.Counters != FlowSourceCountersDeltas {
+		if source.Counters != "" && source.Counters != apisv1.FlowCountersTotals && source.Counters != apisv1.FlowCountersDeltas {
 			return fmt.Errorf("flowSources[%d] (%s) has unknown counters %q: must be %q or %q",
-				i, source.Name, source.Counters, FlowSourceCountersTotals, FlowSourceCountersDeltas)
+				i, source.Name, source.Counters, apisv1.FlowCountersTotals, apisv1.FlowCountersDeltas)
 		}
 		if source.CAConfigMap != "" && len(validation.IsDNS1123Label(source.Namespace)) != 0 {
 			return fmt.Errorf("flowSources[%d] (%s) namespace must be a valid Kubernetes namespace name (DNS-1123 label) when caConfigMap is set", i, source.Name)

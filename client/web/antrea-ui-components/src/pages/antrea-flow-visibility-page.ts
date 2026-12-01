@@ -1615,7 +1615,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             onConnected: () => {
                 this._connected = true; this._reconnecting = false; this._error = null;
                 // A live stream that connects again may be sent records it already received.
-                if (this._following) this._store.restartSums();
+                if (this._following && this._store.restartSums()) this._entries = this._store.getAll();
             },
             // onReconnectScheduled follows onDisconnected for a retryable failure, so it sets the
             // flag back; a terminal failure and stop() fire onDisconnected alone, which clears it.
@@ -2879,7 +2879,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                     <span>${this._entries.length} connections</span>
                     ${!this._following ? html`<span>${this._snapshotCount} snapshots received</span>` : nothing}
                     ${this._droppedCount > 0 ? html`<span class="warn">${this._droppedCount} flow records dropped by the source</span>` : nothing}
-                    ${this._evictionWarning && this._following ? html`<span class="warn">Store limit reached, oldest entries evicted</span>` : nothing}
+                    ${this._evictionWarning && this._following ? html`<span class="warn">Store limit reached, oldest entries evicted${this._counters === 'deltas' ? '; those that come back show partial totals' : ''}</span>` : nothing}
                     ${!this._following && this._truncated ? html`<span class="warn">Result truncated at ${this._resultLimit} records, so some connections may be missing or show ${this._counters === 'deltas' ? 'partial' : 'older'} totals. ${NARROW_QUERY_HINT}</span>` : nothing}
                     ${!this._following && this._evictionWarning ? html`<span class="warn">Store limit reached, so the oldest connections are missing${this._counters === 'deltas' ? ' or show partial totals' : ''}. ${NARROW_QUERY_HINT}</span>` : nothing}
                 </div>

@@ -4032,6 +4032,17 @@ describe('a source that sends deltas only', () => {
         expect(streams).toBe(2);
         expect(entries(page)[0].flow.stats.octetTotalCount).toBe(100);
     });
+
+    test('a live stream that reconnects shows zero totals for a row sent nothing since', async () => {
+        let streams = 0;
+        const page = await mount(async () => ++streams === 1
+            ? finiteResponse([flowEventChunk([deltaRecord('a', '2026-03-25T00:01:00Z', 100)], 'deltas')])
+            : sseResponse([]));
+        await vi.advanceTimersByTimeAsync(2000);
+        await page.updateComplete;
+        expect(streams).toBe(2);
+        expect(entries(page)[0].flow.stats.octetTotalCount).toBe(0);
+    });
 });
 
 describe('flow query state event', () => {
@@ -4103,17 +4114,21 @@ describe('flow query state event', () => {
         expect(page.shadowRoot!.textContent).not.toContain('oldest entries evicted');
     });
 
-
-    test('a live stream keeps its own eviction warning and reports no eviction', async () => {
+    test.each([
+        ['totals', 'Store limit reached, oldest entries evicted'],
+        ['deltas', 'Store limit reached, oldest entries evicted; those that come back show partial totals'],
+    ] as const)('a live stream of a source that sends %s keeps its own eviction warning and reports no eviction', async (counters, warning) => {
         const page = await mount(async () => sseResponse([]));
         const seen = collect(page);
         (page as unknown as { _store: FlowStore })._store = new FlowStore(1);
         vi.mocked(fetch).mockImplementation(async () =>
-            sseResponse([flowEventChunk([makeFlow(), makeFlow({ srcIP: '10.0.0.9' })])]));
+            sseResponse([flowEventChunk([makeFlow(), makeFlow({ srcIP: '10.0.0.9' })], counters)]));
         await setQuery(page, { follow: true, requestId: 1 });
         await vi.advanceTimersByTimeAsync(1000);
         await page.updateComplete;
-        expect(page.shadowRoot!.textContent).toContain('Store limit reached, oldest entries evicted');
+        const status = page.shadowRoot!.querySelector('.status-row')!.textContent!;
+        expect(status).toContain(warning);
+        expect(status.includes('partial totals')).toBe(counters === 'deltas');
         expect(seen.some(d => d.evicted)).toBe(false);
     });
 

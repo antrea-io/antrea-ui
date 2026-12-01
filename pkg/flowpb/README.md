@@ -100,8 +100,10 @@ direction, and shows the sums as the totals. A `deltas` source must:
 Otherwise a record is counted twice. The sums cover the records the UI
 received: those within a finite query's `since` and `max_count`, or those of a
 live stream since it last connected, since a stream that reconnects may be
-sent records again. The connection key leaves out the source port, so the sums
-also cover every connection that shares the rest of the key.
+sent records again. A connection the UI evicts when its store is full loses its
+sum, so if it comes back it shows only what it sent since, and the UI warns
+that totals may be partial. The connection key leaves out the source port, so
+the sums also cover every connection that shares the rest of the key.
 
 The backend sends an SSE completion event only after the successful completion
 of a finite query; EOF at the browser without that event means the query was
