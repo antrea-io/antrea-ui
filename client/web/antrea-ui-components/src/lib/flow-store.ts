@@ -63,7 +63,10 @@ interface DeltaSums {
 
 export interface FlowEntry {
     key: string;
-    // flow is the latest record for the key: bytes, rate and endpoints come from it.
+    // flow is the record shown for the key: the last one received from a live stream, or the one
+    // with the latest endTs in a finite query. Endpoints and policy fields come from it. For a
+    // source that sends deltas only, it is a copy whose packet and octet totals are the sums of
+    // the key's delta counters (see FlowStore), not the totals of any one record.
     flow: Flow;
     firstSeen: number;
     lastSeen: number;
