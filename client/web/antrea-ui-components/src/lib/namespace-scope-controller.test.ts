@@ -142,6 +142,20 @@ describe('createNamespaceScope', () => {
         handle.dispose();
     });
 
+    it('selects nothing when no Namespace is listed and the verdict is unknown', async () => {
+        body = summary({ namespaces: [], rules: { resourceRules: [], nonResourceRules: [], incomplete: true } });
+        const { handle, chosen, changes } = setup();
+        handle.setLocationSearch('');
+        await loaded(handle);
+        expect(handle.state().access?.clusterWide).toBe('unknown');
+        expect(handle.state().scope).toBeNull();
+        expect(handle.state().error).toBeNull();
+        expect(handle.state().source).toBeNull();
+        expect(chosen).toEqual([]);
+        expect(changes).toEqual([]);
+        handle.dispose();
+    });
+
     it('takes the verdict from `resources`, and from clusterAdmin without them', async () => {
         const verdictOf = async (over: Partial<NamespaceScopeOptions>) => {
             const { handle } = setup(over);

@@ -92,8 +92,8 @@ class AntreaPluginPodCounter extends LitElement {
     // (the element shows that error itself), or the picker found nothing to select by default.
     private _noScope() {
         const state = this._state;
+        if (state?.error) return nothing;
         if (!state?.access) return html`<p>Loading Namespaces...</p>`;
-        if (state.error) return nothing;
         return html`<p>No Namespace could be selected automatically. Use "Namespace not listed" to
             enter a name.</p>`;
     }
