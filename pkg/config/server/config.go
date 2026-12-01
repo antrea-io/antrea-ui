@@ -107,7 +107,10 @@ type FlowSourceConfig struct {
 	// Capabilities lists what the source serves: FlowSourceCapabilityWatch and/or
 	// FlowSourceCapabilityList. At least one is required.
 	Capabilities []string
-	Address      string
+	// Counters is how the source reports traffic: apisv1.FlowCountersTotals, the default when
+	// empty, or apisv1.FlowCountersDeltas. FlowStreamService offers no way to discover it.
+	Counters string
+	Address  string
 	// CAConfigMap is the name of the ConfigMap (in Namespace) containing the CA
 	// certificate (key: ca.crt) used to verify the FlowStreamService server cert. The backend
 	// watches it: it starts without it, flow requests fail until it exists, and the connections
@@ -413,6 +416,10 @@ func validateFlowSources(sources []FlowSourceConfig) error {
 				return fmt.Errorf("flowSources[%d] (%s) has an unknown capability %q: must be %q or %q",
 					i, source.Name, capability, FlowSourceCapabilityWatch, FlowSourceCapabilityList)
 			}
+		}
+		if source.Counters != "" && source.Counters != apisv1.FlowCountersTotals && source.Counters != apisv1.FlowCountersDeltas {
+			return fmt.Errorf("flowSources[%d] (%s) has unknown counters %q: must be %q or %q",
+				i, source.Name, source.Counters, apisv1.FlowCountersTotals, apisv1.FlowCountersDeltas)
 		}
 		if source.CAConfigMap != "" && len(validation.IsDNS1123Label(source.Namespace)) != 0 {
 			return fmt.Errorf("flowSources[%d] (%s) namespace must be a valid Kubernetes namespace name (DNS-1123 label) when caConfigMap is set", i, source.Name)

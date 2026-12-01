@@ -48,7 +48,10 @@ type FlowSource struct {
 	// Watch and List are the capabilities the source serves: live streams (follow=true) and
 	// finite queries (follow=false).
 	Watch, List bool
-	Subscriber  FlowStreamSubscriber
+	// Counters is how the source reports traffic, copied onto every event of its streams:
+	// apisv1.FlowCountersTotals or apisv1.FlowCountersDeltas.
+	Counters   string
+	Subscriber FlowStreamSubscriber
 }
 
 func (s *FlowSource) supports(follow bool) bool {
@@ -119,6 +122,7 @@ func (s *RoutedSubscriber) Subscribe(ctx context.Context, scope *FlowStreamScope
 			}
 			return nil
 		}, func(event apisv1.FlowStreamEvent) error {
+			event.Counters = source.Counters
 			if !filter.following() {
 				// The source was asked for one record more than the limit. That record proves
 				// the result is truncated, and is dropped, possibly from the same batch as the

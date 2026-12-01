@@ -21,6 +21,7 @@ import (
 	"github.com/go-logr/logr"
 	"k8s.io/client-go/kubernetes"
 
+	apisv1 "antrea.io/antrea-ui/apis/v1"
 	serverconfig "antrea.io/antrea-ui/pkg/config/server"
 	"antrea.io/antrea-ui/pkg/k8s"
 )
@@ -38,7 +39,11 @@ func NewRoutedSubscriber(
 	router := &RoutedSubscriber{}
 	for i := range configs {
 		cfg := &configs[i]
-		logger.Info("Flow source enabled", "source", cfg.Name, "capabilities", cfg.Capabilities, "address", cfg.Address)
+		counters := cfg.Counters
+		if counters == "" {
+			counters = apisv1.FlowCountersTotals
+		}
+		logger.Info("Flow source enabled", "source", cfg.Name, "capabilities", cfg.Capabilities, "counters", counters, "address", cfg.Address)
 		subscriber, err := NewWatchedSubscriber(logger, client, WatchedConfig{
 			Name:               cfg.Name,
 			Address:            cfg.Address,
@@ -56,6 +61,7 @@ func NewRoutedSubscriber(
 			Name:       cfg.Name,
 			Watch:      cfg.HasCapability(serverconfig.FlowSourceCapabilityWatch),
 			List:       cfg.HasCapability(serverconfig.FlowSourceCapabilityList),
+			Counters:   counters,
 			Subscriber: subscriber,
 		})
 	}

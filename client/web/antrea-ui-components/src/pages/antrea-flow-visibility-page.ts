@@ -47,6 +47,7 @@ import {
     FlowPeerFilter,
     FlowStreamScope,
     FlowQuery,
+    FlowCounters,
     FlowQueryStateDetail,
     FLOW_QUERY_STATE_EVENT,
     FlowFilterDirection,
@@ -1249,6 +1250,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     private _forbiddenFilterKey: string | null = null;
     @state() private _droppedCount = 0;
     @state() private _evictionWarning = false;
+    // How the source of the flows shown reports traffic, which tells what an incomplete finite
+    // query does to their totals.
+    @state() private _counters: FlowCounters = 'totals';
 
     // The applied peer filters, without a scope. The scope lives in _observedNs/_clusterWide and
     // is folded in by _composeFilter, which is the only thing that can build a FlowStreamFilter -
@@ -1590,8 +1594,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._client?.stop();
         this._queryState = this._following ? 'idle' : 'loading';
         this._client = new FlowStreamClient(this._filter, {
-            onFlows: flows => {
-                this._store.upsertBatch(flows, !this._following);
+            onFlows: (flows, counters) => {
+                this._counters = counters;
+                this._store.upsertBatch(flows, !this._following, counters);
                 this._seenNames.recordBatch(flows);
                 if (!this._following) this._snapshotCount += flows.length;
                 this._entries = this._store.getAll();
@@ -1607,7 +1612,11 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 this._queryState = 'complete';
             },
             onDropped: count => { this._droppedCount = count; },
-            onConnected: () => { this._connected = true; this._reconnecting = false; this._error = null; },
+            onConnected: () => {
+                this._connected = true; this._reconnecting = false; this._error = null;
+                // A live stream that connects again may be sent records it already received.
+                if (this._following && this._store.restartSums()) this._entries = this._store.getAll();
+            },
             // onReconnectScheduled follows onDisconnected for a retryable failure, so it sets the
             // flag back; a terminal failure and stop() fire onDisconnected alone, which clears it.
             onDisconnected: () => { this._connected = false; this._reconnecting = false; },
@@ -1757,6 +1766,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._store.clear();
         this._entries = [];
         this._evictionWarning = false;
+        this._counters = 'totals';
         this._droppedCount = 0;
     }
 
@@ -2869,9 +2879,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                     <span>${this._entries.length} connections</span>
                     ${!this._following ? html`<span>${this._snapshotCount} snapshots received</span>` : nothing}
                     ${this._droppedCount > 0 ? html`<span class="warn">${this._droppedCount} flow records dropped by the source</span>` : nothing}
-                    ${this._evictionWarning && this._following ? html`<span class="warn">Store limit reached, oldest entries evicted</span>` : nothing}
-                    ${!this._following && this._truncated ? html`<span class="warn">Result truncated at ${this._resultLimit} records, so some connections may be missing or show older totals. ${NARROW_QUERY_HINT}</span>` : nothing}
-                    ${!this._following && this._evictionWarning ? html`<span class="warn">Store limit reached, so some connections are missing or show older totals. ${NARROW_QUERY_HINT}</span>` : nothing}
+                    ${this._evictionWarning && this._following ? html`<span class="warn">Store limit reached, oldest entries evicted${this._counters === 'deltas' ? '; those that come back show partial totals' : ''}</span>` : nothing}
+                    ${!this._following && this._truncated ? html`<span class="warn">Result truncated at ${this._resultLimit} records, so some connections may be missing or show ${this._counters === 'deltas' ? 'partial' : 'older'} totals. ${NARROW_QUERY_HINT}</span>` : nothing}
+                    ${!this._following && this._evictionWarning ? html`<span class="warn">Store limit reached, so the oldest connections are missing${this._counters === 'deltas' ? ' or show partial totals' : ''}. ${NARROW_QUERY_HINT}</span>` : nothing}
                 </div>
             </div>
         `;

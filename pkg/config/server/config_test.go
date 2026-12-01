@@ -375,6 +375,18 @@ func TestValidateFlowSources(t *testing.T) {
 			s.Capabilities = []string{"get"}
 			return []FlowSourceConfig{s}
 		}},
+		{name: "counters", sources: func() []FlowSourceConfig {
+			totals, deltas := valid(), valid()
+			totals.Counters = apisv1.FlowCountersTotals
+			deltas.Name = "flow-history"
+			deltas.Counters = apisv1.FlowCountersDeltas
+			return []FlowSourceConfig{totals, deltas}
+		}},
+		{name: "unknown counters", wantErr: "unknown counters \"delta\"", sources: func() []FlowSourceConfig {
+			s := valid()
+			s.Counters = "delta"
+			return []FlowSourceConfig{s}
+		}},
 		{name: "CA ConfigMap without namespace", wantErr: "namespace must be a valid Kubernetes namespace name", sources: func() []FlowSourceConfig {
 			s := valid()
 			s.CAConfigMap = "fa-ca"
@@ -429,12 +441,12 @@ func TestLoadConfigFlowSources(t *testing.T) {
 
 	config, err = loadConfigFromJSON(t, `{"flowSources": [
 		{"name": "flow-aggregator", "capabilities": ["watch"], "address": "fa:14740", "caConfigMap": "fa-ca", "namespace": "flow-aggregator"},
-		{"name": "flow-history", "capabilities": ["list"], "address": "history:14740", "serverName": "history.example.test", "insecureSkipVerify": true}
+		{"name": "flow-history", "capabilities": ["list"], "counters": "deltas", "address": "history:14740", "serverName": "history.example.test", "insecureSkipVerify": true}
 	]}`)
 	require.NoError(t, err)
 	assert.Equal(t, []FlowSourceConfig{
 		{Name: "flow-aggregator", Capabilities: []string{"watch"}, Address: "fa:14740", CAConfigMap: "fa-ca", Namespace: "flow-aggregator"},
-		{Name: "flow-history", Capabilities: []string{"list"}, Address: "history:14740", ServerName: "history.example.test", InsecureSkipVerify: true},
+		{Name: "flow-history", Capabilities: []string{"list"}, Counters: "deltas", Address: "history:14740", ServerName: "history.example.test", InsecureSkipVerify: true},
 	}, config.FlowSources)
 }
 
