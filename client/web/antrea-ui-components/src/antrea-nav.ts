@@ -20,6 +20,10 @@ import { property } from 'lit/decorators.js';
  * Sidebar navigation container.
  * Collapses to icon-only mode when `expanded` is false.
  *
+ * Fills the height its host is given, e.g. as a stretched item of a flex row with a definite
+ * height, and scrolls its items when they don't fit; with no such height it is only as tall as
+ * its items.
+ *
  * @slot - antrea-nav-item elements
  * @fires antrea-toggle - When the collapse/expand toggle is clicked
  *
@@ -40,7 +44,6 @@ export class AntreaNav extends LitElement {
             display: flex;
             flex-direction: column;
             height: 100%;
-            min-height: 100vh;
             width: var(--antrea-nav-width-expanded, 200px);
             background: var(--antrea-nav-bg, #17242b);
             border-right: 1px solid var(--antrea-nav-border, #243340);

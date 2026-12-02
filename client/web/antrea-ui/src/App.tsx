@@ -140,11 +140,11 @@ function UserIdentity() {
 // plugin is replaced.
 function IncompatiblePluginBanners({ plugins }: { plugins: IncompatiblePlugin[] }) {
     return (
-        <>
+        <div className="app-banners">
             {plugins.map(p => (
                 <antrea-alert key={p.name} status="warning">{incompatiblePluginMessage(p)}</antrea-alert>
             ))}
-        </>
+        </div>
     );
 }
 
