@@ -52,13 +52,15 @@ import type {
 // `requires` (below, on PluginRoute, PluginSidebarEntry and LandingPageTab) hides an item from
 // users who don't meet it, evaluated by the host against the user's access summary:
 //   - `{ clusterAdmin: true }`: cluster admins only. It decides visibility alone: `namespaceScope`
-//     and `resources` beside it are ignored for visibility, but `namespaceScope` still enables
-//     Namespace scope behavior. `false` means "not written".
+//     and `resources` beside it are ignored for visibility, but on a route `namespaceScope` still
+//     enables Namespace scope behavior. `false` means "not written".
 //   - `{ resources: [{ group, resource, verb }] }`: users whose RBAC allows every query listed;
 //     `{ resources: { allOf: [...] } }` says the same, and `{ resources: { anyOf: [...] } }`
 //     needs only one.
-//   - `{ namespaceScope: true }`: the item is a Namespace-aware page (one that shows content for
-//     one Namespace or all, keeping the choice in `?namespace=<name>` or `?namespace=_all`). Its
+//   - `{ namespaceScope: true }`: on a route, the page is Namespace-aware (it shows content for
+//     one Namespace or all, keeping the choice in `?namespace=<name>` or `?namespace=_all`). On a
+//     sidebar entry or an Overview tab it only applies the availability rule below; the Overview
+//     page is already Namespace-aware and its tabs share its scope. Its
 //     `resources` list the permissions it reads (a plain array or `anyOf`; any one allowed is
 //     enough, and `allOf` is rejected). Without `clusterAdmin`, it shows to a user for whom those
 //     are not denied, who may list Namespaces, or who is named in at least one RoleBinding. With
@@ -209,7 +211,7 @@ export function access(): PluginHostAccess {
     return a;
 }
 
-/** The Namespace scope API, for a page that declares `requires.namespaceScope`: `create()` runs
+/** The Namespace scope API, for a route that declares `requires.namespaceScope` or an Overview tab: `create()` runs
  * the host's copy of the scope rules (follow the URL, the default order, typed names, the note on
  * a Namespace that is not listed) for a picker of your own, and `search()` builds the query
  * string that carries a scope to another Namespace-aware page. Most pages use the

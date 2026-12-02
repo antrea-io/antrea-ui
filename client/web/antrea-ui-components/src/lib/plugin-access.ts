@@ -32,17 +32,19 @@ export type PluginResourceRequirement = ResourceQuery[] | { allOf: ResourceQuery
  * carries it on manifest routes.
  *
  * `clusterAdmin: true` decides visibility alone: `namespaceScope` and `resources` are ignored
- * for visibility, but `namespaceScope` still enables Namespace scope behavior. Otherwise, without
- * `namespaceScope`, `resources` must hold cluster-wide. With it, the item is for a Namespace-aware
- * page: its verdict comes from `resources` (allowed if any query is allowed, denied if all are
- * denied; with no `resources`, allowed only for a cluster admin and unknown for anyone else), and
- * the item shows unless that verdict is denied, or the user can reach at least one Namespace
+ * for visibility, but on a route `namespaceScope` still enables Namespace scope behavior.
+ * Otherwise, without `namespaceScope`, `resources` must hold cluster-wide. With it, the item is
+ * for a Namespace-aware page (on a sidebar entry or an Overview tab, it only selects this rule):
+ * its verdict comes from `resources` (allowed if any query is allowed, denied if all are denied;
+ * with no `resources`, allowed only for a cluster admin and unknown for anyone else), and the
+ * item shows unless that verdict is denied, or the user can reach at least one Namespace
  * (reachesNamespace()). A hint: Kubernetes RBAC still authorizes every call. `false` for either
  * flag means "not written". */
 export interface PluginAccessRequirement {
     /** true: only users whose access summary reports clusterAdmin. */
     clusterAdmin?: boolean;
-    /** true: the page is Namespace-aware; without clusterAdmin, reaching a Namespace also allows it. */
+    /** true: the route is a Namespace-aware page (on a sidebar entry or an Overview tab, only the
+     * availability rule applies); without clusterAdmin, reaching a Namespace also allows it. */
     namespaceScope?: boolean;
     /** An unknown verdict counts as passing, as for the built-in pages. */
     resources?: PluginResourceRequirement;
