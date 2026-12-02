@@ -874,9 +874,10 @@ there's no host-provided import map for a runtime `import()`.
 The host passes your element no credential, and there is none to ask for:
 requests to the Antrea UI backend authenticate with the `antrea-ui-session`
 cookie the browser already holds, so `credentials: 'include'` is the whole of
-it. The example below does exactly that with a plain `fetch`. If you would
-rather have `apiFetch`/`apiFetchJSON` (they also turn a non-2xx response into
-an `APIError`), note that `@antrea/ui-components` is not published to a
+it. The [Pod Counter example](../plugins/examples/pod-counter/src/index.ts)
+does exactly that with a plain `fetch`. If you would rather have
+`apiFetch`/`apiFetchJSON` (they also turn a non-2xx response into an
+`APIError`), note that `@antrea/ui-components` is not published to a
 registry yet, so a plugin outside this repo has to depend on it the same way
 it depends on the SDK: add
 `"@antrea/ui-components": "file:<path-to-this-repo>/client/web/antrea-ui-components"`
