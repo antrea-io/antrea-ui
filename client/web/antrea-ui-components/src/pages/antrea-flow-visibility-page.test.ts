@@ -24,7 +24,8 @@ import { SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT } from '../lib/namespace-scope';
 import type { ScopeChangeDetail, ScopeChosenDetail } from '../lib/namespace-scope';
 import type { AntreaFlowVisibilityPage, D3Node } from './antrea-flow-visibility-page';
 import {
-    EDGE_TOOLTIP_HINT, edgeLabelPosition, edgePinPosition, NodeIndex, nodeBoundary, searchFilterOptions,
+    EDGE_TOOLTIP_HINT, edgeLabelPosition, HIGHLIGHT_TOOLTIP_HINT, NodeIndex, nodeBoundary, RELEASE_HIGHLIGHT_TOOLTIP_HINT,
+    searchFilterOptions,
     typedNamespace, typedPod, typedService,
 } from './antrea-flow-visibility-page';
 import { FLOW_QUERY_STATE_EVENT } from '../lib/flow-stream';
@@ -1593,7 +1594,7 @@ describe('Service Map plugin node cards', () => {
             { id: 'bad-link', getItems: () => [{ kind: 'link', label: 'Bad', href: 'data:,test' }] },
         ];
         await page.updateComplete;
-        expect(open(root.querySelector('g.node-body[aria-label="default/client"]')!)).toBe(true);
+        expect(open(root.querySelector('g.node-body[aria-label="Highlight edges of default/client"]')!)).toBe(true);
         await page.updateComplete;
         expect(mapRows(root)).toContain('All traffic with other nodes');
         expect(pluginRows(root)).toBeNull();
@@ -1607,7 +1608,7 @@ describe('Service Map plugin node cards', () => {
         const pending = () => new Promise<NodeCardItem[]>(resolve => { finish.push(resolve); });
         page.nodeCardProviders = [{ id: 'first', getItems: pending }, { id: 'second', getItems: pending }];
         await page.updateComplete;
-        open(root.querySelector('g.node-body[aria-label="default/client"]')!);
+        open(root.querySelector('g.node-body[aria-label="Highlight edges of default/client"]')!);
         await page.updateComplete;
         expect(mapRows(root)).toContain('All traffic with other nodes');
         expect(root.querySelector('.node-card [role="status"]')!.textContent).toBe('Loading…');
@@ -1658,40 +1659,74 @@ describe('Service Map plugin node cards', () => {
         expect(card.querySelector('a')!.pathname).toBe('/plugin/example');
     });
 
-    test.each(['Enter', ' '])('activates once with %j and ignores other gestures', async key => {
+    test('Shift+F10 opens the card once, while a click, Enter and Space do not', async () => {
         const page = await mountMap([makeFlow({})]);
         const getItems = vi.fn<NodeCardProvider['getItems']>(() => [{ kind: 'value', label: 'Pods', value: '2' }]);
         page.nodeCardProviders = [{ id: 'pods', getItems }];
         await page.updateComplete;
         const node = page.shadowRoot!.querySelector('g.node-body')!;
+        expect(node.getAttribute('aria-keyshortcuts')).toBe('Shift+F10');
+        expect(node.hasAttribute('aria-haspopup')).toBe(false);
         for (const event of [
             new MouseEvent('click', { button: 0, detail: 1, cancelable: true }),
-            new MouseEvent('click', { ctrlKey: true, detail: 1, cancelable: true }),
-        ]) expect(node.dispatchEvent(event)).toBe(true);
-        expect(node.dispatchEvent(new KeyboardEvent('keydown', { key, repeat: true, cancelable: true }))).toBe(false);
+            new MouseEvent('click', { button: 0, detail: 0, cancelable: true }),
+            new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }),
+            new KeyboardEvent('keydown', { key: ' ', cancelable: true }),
+            new KeyboardEvent('keydown', { key: 'F10', cancelable: true }),
+        ]) node.dispatchEvent(event);
+        expect(node.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, repeat: true, cancelable: true }))).toBe(false);
         expect(getItems).not.toHaveBeenCalled();
-        expect(node.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true }))).toBe(false);
+        expect(node.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, cancelable: true }))).toBe(false);
+        await page.updateComplete;
+        // A browser can follow Shift+F10 with a contextmenu event of its own, which goes to the
+        // focused card button.
+        const closeButton = page.shadowRoot!.activeElement!;
+        expect(closeButton).toBe(page.shadowRoot!.querySelector('.node-card button'));
+        expect(closeButton.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, composed: true, cancelable: true }))).toBe(false);
         expect(getItems).toHaveBeenCalledTimes(1);
+        // The swallowed event ended the swallower, so a right-click outside any node is not cancelled.
+        expect(page.shadowRoot!.querySelector('.map-toolbar')!.dispatchEvent(
+            new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))).toBe(true);
+        // A genuine right-click on the node opens a card.
+        closeButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+        await page.updateComplete;
+        expect(page.shadowRoot!.querySelector('.node-card')).toBeNull();
+        expect(node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))).toBe(false);
+        expect(getItems).toHaveBeenCalledTimes(2);
         await page.updateComplete;
         expect(page.shadowRoot!.querySelector('.node-card')!.textContent).toContain('Pods: 2');
         expect(page.shadowRoot!.querySelector('.node-card-name')!.textContent).toBe('client');
         expect(page.shadowRoot!.querySelector('.node-card-kind')!.textContent).toBe('Workload');
-        const close = page.shadowRoot!.querySelector('.node-card button')!;
-        expect(page.shadowRoot!.activeElement).toBe(close);
-        expect(close.dispatchEvent(new KeyboardEvent('keydown', { key, repeat: true, cancelable: true }))).toBe(false);
-        expect(close.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true }))).toBe(true);
+        expect(page.shadowRoot!.activeElement).toBe(page.shadowRoot!.querySelector('.node-card button'));
     });
 
-    test('a click with detail 0 opens the card and suppresses the default action', async () => {
-        const page = await mountMap([makeFlow({})]);
+    test('a node that keeps no highlight opens its card on a right-click, a click with detail 0, Enter, Space or Shift+F10, but not a left click', async () => {
+        const page = await mountMap([makeFlow({ srcNs: 'dev', dstNs: 'prod' })], '/?namespace=_all');
+        const root = page.shadowRoot!;
+        root.querySelector('[aria-label="Expand namespace dev"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await page.updateComplete;
         const getItems = vi.fn<NodeCardProvider['getItems']>(() => [{ kind: 'value', label: 'Pods', value: '2' }]);
         page.nodeCardProviders = [{ id: 'pods', getItems }];
         await page.updateComplete;
-        const node = page.shadowRoot!.querySelector('g.node-body')!;
+        const node = root.querySelector('g.node-body[aria-label="dev/client"]')!;
+        expect(node.getAttribute('role')).toBe('button');
+        expect(node.getAttribute('aria-haspopup')).toBe('dialog');
+        expect(node.getAttribute('aria-keyshortcuts')).toBe('Shift+F10');
+        expect(node.hasAttribute('aria-pressed')).toBe(false);
+        expect(node.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }))).toBe(true);
+        expect(getItems).not.toHaveBeenCalled();
         // Assistive technology activates a button with a click that has no click count.
-        expect(node.dispatchEvent(new MouseEvent('click', { button: 0, detail: 0, bubbles: true, cancelable: true }))).toBe(false);
-        await page.updateComplete;
-        expect(page.shadowRoot!.querySelector('.node-card')!.textContent).toContain('Pods: 2');
+        const gestures = [
+            new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }),
+            new MouseEvent('click', { button: 0, detail: 0, bubbles: true, cancelable: true }),
+            new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }),
+            new KeyboardEvent('keydown', { key: ' ', cancelable: true }),
+            new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, cancelable: true }),
+        ];
+        for (const [i, event] of gestures.entries()) {
+            expect(node.dispatchEvent(event)).toBe(false);
+            expect(getItems).toHaveBeenCalledTimes(i + 1);
+        }
     });
 
     test('disambiguates namespaced nodes and their dialogs', async () => {
@@ -1699,24 +1734,23 @@ describe('Service Map plugin node cards', () => {
         page.nodeCardProviders = [{ id: 'count', getItems: () => [{ kind: 'value', label: 'Pods', value: '1' }] }];
         await page.updateComplete;
         for (const name of ['dev/api', 'prod/api']) {
-            const node = page.shadowRoot!.querySelector(`g.node-body[aria-label="${name}"]`)!;
+            const node = page.shadowRoot!.querySelector(`g.node-body[aria-label="Highlight edges of ${name}"]`)!;
             expect(open(node)).toBe(true);
             await page.updateComplete;
             expect(page.shadowRoot!.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe(`Details for ${name}`);
         }
     });
 
-    test.each(['click', 'Enter', ' '])('folded Namespace details, expansion (%s) and the edge pin use separate targets', async gesture => {
+    test.each(['click', 'Enter', ' '])('folded Namespace details, expansion (%s) and the kept highlight use separate targets', async gesture => {
         const page = await mountMap([makeFlow({ srcNs: 'dev', dstNs: 'prod' })], '/?namespace=_all');
         const getItems = vi.fn<NodeCardProvider['getItems']>(() => [{ kind: 'value', label: 'Pods', value: '2' }]);
         page.nodeCardProviders = [{ id: 'pods', getItems }];
         await page.updateComplete;
         const root = page.shadowRoot!;
-        const node = root.querySelector('.node-body[aria-label="namespace dev"]')!;
+        const node = root.querySelector('.node-body[aria-label="Highlight edges of namespace dev"]')!;
         const expand = root.querySelector('[aria-label="Expand namespace dev"]')!;
-        const pin = root.querySelector('[aria-label="Keep edges highlighted for namespace dev"]')!;
-        click(pin);
-        expect(pin.getAttribute('aria-pressed')).toBe('true');
+        click(node);
+        expect(node.getAttribute('aria-pressed')).toBe('true');
         expect(getItems).not.toHaveBeenCalled();
         expect(open(node)).toBe(true);
         await page.updateComplete;
@@ -1727,24 +1761,76 @@ describe('Service Map plugin node cards', () => {
         await page.updateComplete;
         expect(getItems).toHaveBeenCalledTimes(1);
         expect(getItems.mock.calls[0][1].aborted).toBe(true);
-        expect(root.querySelector('.node-body[aria-label="namespace dev"]')).toBeNull();
+        expect(root.querySelector('.node-body[aria-label="Highlight edges of namespace dev"]')).toBeNull();
         expect(root.querySelector('.namespace-header text')!.textContent).toContain('dev');
     });
 
-    test('the folded Namespace and edge tooltip hints are italic in the map tooltip muted colour', async () => {
-        const page = await mountMap([makeFlow({ srcNs: 'dev', dstNs: 'prod' })], '/?namespace=_all');
+    test('the folded and withheld Namespace tooltips say to click and then to right-click, styled as the edge hint', async () => {
+        const page = await mountMap([
+            makeFlow({ srcNs: 'dev', dstNs: 'prod' }),
+            makeFlow({ srcNs: 'dev', dstNs: 'prod', dstPort: 81, dstDisclosure: EndpointDisclosure.Flow }),
+        ], '/?namespace=_all');
         page.style.setProperty('--antrea-color-map-tooltip-muted', 'rgb(1, 2, 3)');
         const root = page.shadowRoot!;
         const tooltip = root.querySelector<HTMLElement>('#graph-tooltip')!;
-        const hint = () => {
-            const line = tooltip.lastElementChild!;
-            const style = getComputedStyle(line);
-            return [line.textContent, line.className, style.fontStyle, style.color];
+        const line = (element: Element) => {
+            const style = getComputedStyle(element);
+            return [element.textContent, element.className, style.fontStyle, style.color, style.marginTop];
         };
-        root.querySelector('.node-body[aria-label="namespace dev"]')!.dispatchEvent(new MouseEvent('mouseenter'));
-        expect(hint()).toEqual(['Right-click for details.', 'map-tooltip-hint', 'italic', 'rgb(1, 2, 3)']);
+        const hints = (body: Element) => {
+            body.dispatchEvent(new MouseEvent('mouseenter'));
+            // After the heading and the traffic counts or the withheld notice.
+            return Array.from(tooltip.children).slice(2).map(line);
+        };
+        const folded = (namespace: string) => root.querySelector(`[aria-label="Expand namespace ${namespace}"]`)!
+            .closest('.node')!.querySelector('.node-body')!;
+        // Only the first hint is set off from the lines above it.
+        const first = (text: string) => [text, 'map-tooltip-hint', 'italic', 'rgb(1, 2, 3)', '4px'];
+        const next = (text: string) => [text, 'map-tooltip-hint', 'italic', 'rgb(1, 2, 3)', '0px'];
+        expect(hints(folded('dev'))).toEqual([first(HIGHLIGHT_TOOLTIP_HINT), next('Right-click for details.')]);
+        expect(hints(folded('prod'))).toEqual([first(HIGHLIGHT_TOOLTIP_HINT), next('Right-click for details.')]);
+        const withheld = root.querySelector('.node-body[aria-label="Highlight edges of undisclosed workloads in namespace prod"]')!;
+        expect(hints(withheld)).toEqual([first(HIGHLIGHT_TOOLTIP_HINT), next('Right-click for details.')]);
+        // A click under the pointer toggles the kept highlight, and the hint follows at once.
+        const devBody = folded('dev');
+        devBody.dispatchEvent(new MouseEvent('mouseenter'));
+        devBody.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
+        await page.updateComplete;
+        expect(Array.from(tooltip.children).slice(2).map(line))
+            .toEqual([first(RELEASE_HIGHLIGHT_TOOLTIP_HINT), next('Right-click for details.')]);
+        devBody.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
+        await page.updateComplete;
+        expect(Array.from(tooltip.children).slice(2).map(line))
+            .toEqual([first(HIGHLIGHT_TOOLTIP_HINT), next('Right-click for details.')]);
         root.querySelector('.edges path')!.dispatchEvent(new MouseEvent('mouseenter'));
-        expect(hint()).toEqual([EDGE_TOOLTIP_HINT, 'map-tooltip-hint', 'italic', 'rgb(1, 2, 3)']);
+        expect(line(tooltip.lastElementChild!)).toEqual(first(EDGE_TOOLTIP_HINT));
+    });
+
+    test('Escape in the map closes open edge details or a card first, and then releases the kept highlights', async () => {
+        const page = await mountMap([makeFlow({})]);
+        page.nodeCardProviders = [{ id: 'pods', getItems: () => [{ kind: 'value', label: 'Pods', value: '2' }] }];
+        await page.updateComplete;
+        const root = page.shadowRoot!;
+        const node = root.querySelector<SVGGElement>('g.node-body')!;
+        const escape = async () => {
+            node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+            await page.updateComplete;
+        };
+        click(node);
+        root.querySelector('.edges path')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await page.updateComplete;
+        node.focus();
+        await escape();
+        expect(root.querySelector('.edge-details')).toBeNull();
+        expect(root.activeElement).toBe(node);
+        expect(node.getAttribute('aria-pressed')).toBe('true');
+        open(node);
+        await page.updateComplete;
+        await escape();
+        expect(root.querySelector('.node-card')).toBeNull();
+        expect(node.getAttribute('aria-pressed')).toBe('true');
+        await escape();
+        expect(node.getAttribute('aria-pressed')).toBe('false');
     });
 
     test('aborts on invalid URL scope and dismisses a clipped anchor without closing a newer card', async () => {
@@ -1819,7 +1905,7 @@ describe('Service Map plugin node cards', () => {
         const map = root.querySelector<HTMLElement>('.map-container')!;
         vi.spyOn(map, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 500, 300));
         const bounds = vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 50, 40, 20));
-        node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+        node.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, cancelable: true }));
         await page.updateComplete;
         const card = root.querySelector<HTMLElement>('.node-card')!;
         vi.spyOn(card, 'offsetWidth', 'get').mockReturnValue(140);
@@ -1936,7 +2022,8 @@ describe('Service Map plugin node cards', () => {
         page.nodeCardProviders = [provider];
         await page.updateComplete;
         const root = page.shadowRoot!;
-        const [a, b] = root.querySelectorAll('g.node-body');
+        const a = root.querySelector('g.node-body[aria-label="Highlight edges of default/client"]')!;
+        const b = root.querySelector('g.node-body[aria-label="Highlight edges of default/server"]')!;
         open(a);
         await page.updateComplete;
         expect(root.querySelector('[role="status"]')?.textContent).toBe('Loading…');
@@ -1946,7 +2033,7 @@ describe('Service Map plugin node cards', () => {
         requests[1].finish([]);
         await vi.advanceTimersByTimeAsync(0);
         await page.updateComplete;
-        expect(root.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe(`Details for ${b.getAttribute('aria-label')}`);
+        expect(root.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Details for default/server');
         expect(root.querySelector('.node-card')!.textContent).not.toContain('Stale');
         open(a);
         page.nodeCardProviders = [];
@@ -2035,28 +2122,31 @@ describe('Service Map plugin node cards', () => {
 
     test.each([
         ['namespaced', 'without'], ['namespaced', 'with'], ['clusterWide', 'with'], ['clusterWide', 'without'],
-    ] as const)('every %s node opens its card on right-click, Enter and Space %s a provider', async (scope, providers) => {
+    ] as const)('every %s node opens its card on right-click and Shift+F10 %s a provider', async (scope, providers) => {
         const page = await mountMap(everyKind[scope].flows(), everyKind[scope].search);
         const root = page.shadowRoot!;
         if (providers === 'with') page.nodeCardProviders = [{ id: 'row', getItems: () => [{ kind: 'value', label: 'Plugin', value: '1' }] }];
         await page.updateComplete;
-        const bodies = Array.from(root.querySelectorAll<SVGGElement>('g.node-body'));
-        expect(bodies.map(body => body.getAttribute('aria-label')).sort()).toEqual([...everyKind[scope].names].sort());
-        for (const body of bodies) {
-            expect([body.getAttribute('role'), body.getAttribute('tabindex')]).toEqual(['button', '0']);
+        const { names } = everyKind[scope];
+        expect(Array.from(root.querySelectorAll('g.node-body'), body => body.getAttribute('aria-label')).sort())
+            .toEqual(names.map(name => `Highlight edges of ${name}`).sort());
+        for (const name of names) {
+            const body = root.querySelector<SVGGElement>(`g.node-body[aria-label="Highlight edges of ${name}"]`)!;
+            expect(['role', 'tabindex', 'aria-keyshortcuts'].map(attr => body.getAttribute(attr))).toEqual(['button', '0', 'Shift+F10']);
             for (const event of [
                 new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }),
-                new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-                new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }),
+                new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }),
             ]) {
                 expect(body.dispatchEvent(event)).toBe(false);
                 await page.updateComplete;
                 const card = root.querySelector('.node-card[role="dialog"]')!;
-                expect(card.getAttribute('aria-label')).toBe(`Details for ${body.getAttribute('aria-label')}`);
+                expect(card.getAttribute('aria-label')).toBe(`Details for ${name}`);
                 expect(card.textContent).toContain('All traffic with other nodes');
                 expect(pluginRows(root)?.textContent!.trim() ?? null).toBe(providers === 'with' ? 'Plugin: 1' : null);
-                window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+                // Through the shadow root, which also ends the wait for a contextmenu after Shift+F10.
+                body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
                 await page.updateComplete;
+                expect(root.querySelector('.node-card')).toBeNull();
             }
         }
     });
@@ -2074,7 +2164,7 @@ describe('Service Map plugin node cards', () => {
     ] as const)('the %s card of %s starts with %j', async (scope, name, first) => {
         const page = await mountMap(everyKind[scope].flows(), everyKind[scope].search);
         const root = page.shadowRoot!;
-        open(root.querySelector(`g.node-body[aria-label="${name}"]`)!);
+        open(root.querySelector(`g.node-body[aria-label="Highlight edges of ${name}"]`)!);
         await page.updateComplete;
         expect(root.querySelector('.node-card .edge-details-rows > *')!.textContent).toBe(first);
     });
@@ -2099,7 +2189,7 @@ describe('Service Map plugin node cards', () => {
         state._edgeLimit = 1;
         await page.updateComplete;
         expect(root.querySelectorAll('.edges path')).toHaveLength(1);
-        open(root.querySelector('g.node-body[aria-label="default/server"]')!);
+        open(root.querySelector('g.node-body[aria-label="Highlight edges of default/server"]')!);
         await page.updateComplete;
         const summary = () => Array.from(root.querySelectorAll('.node-card .edge-details-rows > div'), row => row.textContent);
         expect(summary()).toEqual([
@@ -2124,7 +2214,7 @@ describe('Service Map plugin node cards', () => {
     test('a folded Namespace with only internal traffic has no traffic with other nodes', async () => {
         const page = await mountMap([makeFlow({ srcNs: 'solo', dstNs: 'solo' })], '/?namespace=_all');
         const root = page.shadowRoot!;
-        open(root.querySelector('g.node-body[aria-label="namespace solo"]')!);
+        open(root.querySelector('g.node-body[aria-label="Highlight edges of namespace solo"]')!);
         await page.updateComplete;
         expect(Array.from(root.querySelectorAll('.node-card .edge-details-rows > div'), row => row.textContent))
             .toEqual(['1 internal connection, 0 denied, 200 B.', 'All traffic with other nodes', 'None.']);
@@ -2133,21 +2223,22 @@ describe('Service Map plugin node cards', () => {
     test('a folded Namespace card lists no incoming ports', async () => {
         const page = await mountMap([makeFlow({ srcNs: 'dev', dstNs: 'prod', dstPort: 443 })], '/?namespace=_all');
         const root = page.shadowRoot!;
-        open(root.querySelector('g.node-body[aria-label="namespace prod"]')!);
+        open(root.querySelector('g.node-body[aria-label="Highlight edges of namespace prod"]')!);
         await page.updateComplete;
         const rows = () => Array.from(root.querySelectorAll('.node-card .edge-details-rows > div'), row => row.textContent);
         expect(rows()).toContain('Incoming: 1 connection from 1 peer');
         expect(rows().filter(row => row!.startsWith('Incoming ports'))).toEqual([]);
     });
 
-    test.each([700, 5000])('pans a hidden node at x=%i into the visible part of the map on Enter', async hiddenX => {
+    const panCases = ['Shift+F10', 'ContextMenu'].flatMap(key => [700, 5000].map(hiddenX => [key, hiddenX] as const));
+    test.each(panCases)('%s pans a hidden node at x=%i into the visible part of the map and opens its card', async (key, hiddenX) => {
         const pane = document.body.appendChild(document.createElement('div'));
         pane.style.overflow = 'clip';
         const page = await mountMap([makeFlow({})], undefined, pane);
         const root = page.shadowRoot!;
         const svg = root.querySelector<SVGSVGElement>('#graph-svg')!;
         const zoom = (page as unknown as { _mapZoom: d3.ZoomBehavior<SVGSVGElement, unknown> })._mapZoom;
-        const node = root.querySelector<SVGGElement>('g.node-body[aria-label="default/client"]')!;
+        const node = root.querySelector<SVGGElement>('g.node-body[aria-label="Highlight edges of default/client"]')!;
         const datum = d3.select(node).datum() as { x: number; y: number };
         // The node's box on the screen follows the map's transform, as it does in a browser.
         const view = new DOMRect(25, 40, 1100, 900);
@@ -2161,15 +2252,23 @@ describe('Service Map plugin node cards', () => {
             const [x, y] = d3.zoomTransform(svg).apply([datum.x, datum.y]);
             return new DOMRect(view.left + x - 20, view.top + y - 10, 40, 20);
         });
+        // The ContextMenu key sends a contextmenu event to the focused node.
+        const press = () => node.dispatchEvent(key === 'Shift+F10'
+            ? new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, cancelable: true })
+            : new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
         const partlyVisible = d3.zoomIdentity.translate(-5, 100).scale(1.5).translate(-datum.x, -datum.y);
         d3.select(svg).call(zoom.transform, partlyVisible);
-        open(node);
+        press();
         await page.updateComplete;
         expect(d3.zoomTransform(svg)).toBe(partlyVisible);
         expect(root.querySelector('.node-card')).not.toBeNull();
 
+        // A right-click on the node whose card is open keeps that card, so close it first.
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        await page.updateComplete;
+        expect(root.querySelector('.node-card')).toBeNull();
         d3.select(svg).call(zoom.transform, d3.zoomIdentity.translate(hiddenX, 500).scale(1.5).translate(-datum.x, -datum.y));
-        node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+        press();
         await page.updateComplete;
         const panned = d3.zoomTransform(svg);
         expect(panned.k).toBe(1.5);
@@ -2192,13 +2291,14 @@ describe('Service Map plugin node cards', () => {
         const names = [];
         for (const body of root.querySelectorAll('g.node-body')) {
             const name = body.getAttribute('aria-label')!;
-            if (name === 'External') continue;
+            if (name === 'Highlight edges of External') continue;
             body.dispatchEvent(new MouseEvent('mouseenter'));
             expect(tooltip.lastElementChild!.textContent).toBe('Right-click for details.');
             body.dispatchEvent(new MouseEvent('mouseleave'));
             names.push(name);
         }
-        expect(names.sort()).toEqual(['namespace dev', 'namespace prod', 'undisclosed workloads in namespace hidden']);
+        expect(names.sort()).toEqual(['namespace dev', 'namespace prod', 'undisclosed workloads in namespace hidden']
+            .map(name => `Highlight edges of ${name}`));
     });
 });
 
@@ -4230,10 +4330,10 @@ describe('AntreaFlowVisibilityPage — collapsed peers in the service map', () =
         // edge tooltip uses, and a <title> would stack the browser's own on top of it. The
         // description is what a screen reader gets, and it carries the same string.
         const root = page.shadowRoot!;
-        const namespace = root.querySelector('[aria-label="undisclosed workloads in namespace ns-c"]')!;
+        const namespace = root.querySelector('[aria-label="Highlight edges of undisclosed workloads in namespace ns-c"]')!;
         expect(namespace.getAttribute('aria-description')).toContain('Workloads in ns-c are not shown');
         expect(namespace.getAttribute('aria-description')).toContain('watch on flows or get on flows/identity in ns-c');
-        const peer = root.querySelector('.node-body[aria-label^="undisclosed peer ("]')!;
+        const peer = root.querySelector('.node-body[aria-label^="Highlight edges of undisclosed peer ("]')!;
         expect(peer.getAttribute('aria-description')).toBe(detail);
         expect(page.shadowRoot!.querySelectorAll('#graph-svg title')).toHaveLength(0);
     });
@@ -4947,22 +5047,6 @@ describe('edgeLabelPosition', () => {
         const blocker = at('c', 300, 0);
         const wide = { ...blocker, shortName: 'x'.repeat(200) };
         expect(edgeLabelPosition(a, b, 0, WIDTH, [wide])).toEqual([300, 0]);
-    });
-});
-
-describe('edgePinPosition', () => {
-    const node = (kind: D3Node['kind']): D3Node =>
-        ({ id: 'n', shortName: 'name', namespace: 'ns', kind, detail: 'ns', serviceOnly: false, x: 0, y: 0 });
-    // The node's half width and half height, read off where an edge aimed along each axis ends.
-    const halfSize = (d: D3Node) => [nodeBoundary(d, 1000, 0, 0)[0], nodeBoundary(d, 0, 1000, 0)[1]];
-
-    test.each(['workload', 'namespace', 'external', 'undisclosed'] as const)('a %s holds the pin beside its right edge, level with its middle', kind => {
-        const d = node(kind);
-        const [hw] = halfSize(d);
-        const [x, y] = edgePinPosition(d);
-        expect(x).toBeGreaterThan(hw);
-        expect(x).toBeLessThan(hw + 12);
-        expect(y).toBe(0);
     });
 });
 
@@ -5807,8 +5891,6 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
     });
 
     test('only the arrow expands a folded namespace and the header folds it again', async () => {
-        // Enter on the body opens its card, which watches the body's visibility.
-        vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
         const { page, state } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
         const root = page.shadowRoot!;
         const arrow = root.querySelector<SVGGElement>('.namespace-expand[aria-label="Expand namespace a"]')!;
@@ -5819,7 +5901,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(arrow.style.cursor).toBe('pointer');
         // jsdom does not hit-test, so check that nothing hides the arrow from the pointer or assistive technology.
         for (const attr of ['pointer-events', 'aria-hidden']) expect(arrow.hasAttribute(attr)).toBe(false);
-        expect(body.getAttribute('aria-haspopup')).toBe('dialog');
+        // The body is the highlight toggle, not a second disclosure control.
         expect(body.hasAttribute('aria-expanded')).toBe(false);
         body.querySelector('rect')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -6570,9 +6652,9 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         const border = node.querySelector('rect')!.style.stroke;
         const detail = node.querySelector<SVGTextElement>('text.node-detail')!;
         const textColor = detail.style.fill;
-        const pin = node.querySelector<SVGTextElement>('.edge-pin')!;
-        pin.focus();
-        expect(root.activeElement).toBe(pin);
+        const body = node.querySelector<SVGGElement>('.node-body')!;
+        body.focus();
+        expect(root.activeElement).toBe(body);
 
         for (const hasDenials of [true, false]) {
             const store = new FlowStore();
@@ -6583,7 +6665,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             expect(node.querySelector('rect')!.style.stroke).toContain(hasDenials ? '--antrea-color-edge-drop' : border);
             expect(detail.style.fill).toContain(hasDenials ? '--antrea-color-edge-drop' : textColor);
             expect(Array.from(node.children)).toEqual(children);
-            expect(root.activeElement).toBe(pin);
+            expect(root.activeElement).toBe(body);
         }
     });
 
@@ -6774,6 +6856,47 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             expect([current.x, current.y]).not.toEqual([old.x, old.y]);
         });
 
+        test('a drag of a node, a namespace hull or the map neither toggles nor releases a kept highlight', async () => {
+            const { page, state } = await aggregate([
+                makeFlow({ srcNs: 'a', dstNs: 'b' }),
+                makeFlow({ srcNs: 'c', dstNs: 'd', srcIP: '10.0.1.1', dstIP: '10.0.1.2' }),
+            ]);
+            const simulation = state._simulation.stop().tick(300);
+            simulation.on('end')!.call(simulation);
+            state._toggleNamespace('c');
+            await page.updateComplete;
+            simulation.stop().tick(300);
+            simulation.on('end')!.call(simulation);
+            await page.updateComplete;
+            const root = page.shadowRoot!;
+            const svg = root.querySelector<SVGSVGElement>('#graph-svg')!;
+            const a = foldedBody(root, 'a');
+            const b = foldedBody(root, 'b');
+            a.dispatchEvent(mouse('click', 0, 0));
+            const before = d3.zoomTransform(svg);
+            for (const target of [b, root.querySelector('.ns-hulls .namespace-boundary')!, svg]) {
+                press(target, [140, 150]);
+                await vi.advanceTimersByTimeAsync(0);
+            }
+            expect((d3.select(b).datum() as D3Node).userPinned).toBe(true);
+            expect(d3.zoomTransform(svg).x).toBe(before.x + 100);
+            expect(b.getAttribute('aria-pressed')).toBe('false');
+            expect(a.getAttribute('aria-pressed')).toBe('true');
+        });
+
+        test('a click on empty map space that moves under the click distance still releases kept highlights', async () => {
+            const { page } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
+            const root = page.shadowRoot!;
+            const svg = root.querySelector<SVGSVGElement>('#graph-svg')!;
+            const a = foldedBody(root, 'a');
+            a.dispatchEvent(mouse('click', 0, 0));
+            expect(a.getAttribute('aria-pressed')).toBe('true');
+            const before = d3.zoomTransform(svg);
+            press(svg, [41, 51]);
+            expect(a.getAttribute('aria-pressed')).toBe('false');
+            expect(d3.zoomTransform(svg).x).toBe(before.x + 1);
+        });
+
         test('reset remembers a folded position across eviction and a drag of returning members', async () => {
             const flow = makeFlow({ srcNs: 'a', dstNs: 'b' });
             const { page, state } = await aggregate([flow]);
@@ -6803,30 +6926,6 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             root.querySelector<HTMLButtonElement>('[aria-label="Reset map"]')!.click();
             await page.updateComplete;
             expect(find('namespace:a')).toMatchObject({ x: -1000, y: 0 });
-        });
-
-        test.each([-1, 1])('reset keeps the edge pin clear with a neighbour on side %i', async side => {
-            const { page, state } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
-            const sim = state._simulation.stop().tick(300);
-            sim.on('end')!.call(sim);
-            await page.updateComplete;
-            const root = page.shadowRoot!;
-            const group = foldedBody(root, 'a');
-            const node = d3.select(group).datum() as D3Node;
-            const peer = sim.nodes().find(n => n.id === 'namespace:b') as D3Node;
-            Object.assign(node, { x: 0, y: 0 });
-            const width = Number(group.querySelector('rect')!.getAttribute('width'));
-            // The bodies clear each other, but one edge pin is inside the other body.
-            const peerX = side * (width + 5);
-            Object.assign(peer, { x: peerX, y: 0 });
-            press(group, [240, 250]);
-            await vi.advanceTimersByTimeAsync(0);
-            root.querySelector<HTMLButtonElement>('[aria-label="Reset map"]')!.click();
-            await page.updateComplete;
-            expect(peer).toMatchObject({ x: peerX, y: 0 });
-            expect(node.y).toBe(0);
-            const [left, right] = side > 0 ? [node, peer] : [peer, node];
-            expect(left.x! + edgePinPosition(left)[0] + 6).toBeLessThan(right.x! - width / 2);
         });
 
         test('reset restores the aggregate and its displaced neighbour, keeping new arrivals in place', async () => {
@@ -6863,9 +6962,8 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             press(peer, [70, 80]);
             await vi.advanceTimersByTimeAsync(0);
             expect((d3.select(peer).datum() as D3Node).userPinned).toBe(true);
-            const pin = root.querySelector('[aria-label="Keep edges highlighted for namespace b"]')!;
-            pin.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-            expect(pin.getAttribute('aria-pressed')).toBe('true');
+            peer.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            expect(peer.getAttribute('aria-pressed')).toBe('true');
             const edge = root.querySelector('.edges path')!;
             edge.dispatchEvent(new MouseEvent('mouseenter'));
             edge.dispatchEvent(new MouseEvent('click'));
@@ -6886,7 +6984,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             expect(root.querySelector('.ns-hulls rect')).toBeNull();
             expect(root.querySelectorAll('.nodes .node')).toHaveLength(3);
             expect((state._simulation.nodes() as D3Node[]).every(n => !n.userPinned && n.fx == null && n.fy == null)).toBe(true);
-            expect(root.querySelector('.edge-pin[aria-pressed="true"]')).toBeNull();
+            expect(root.querySelector('.node-body[aria-pressed="true"]')).toBeNull();
             expect(root.querySelector('.edge-details')).toBeNull();
             expect(state._hoveredEdgeKey).toBeNull();
             expect(root.querySelector<HTMLElement>('.map-tooltip')!.style.opacity).toBe('0');
@@ -6941,12 +7039,12 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             expect(shown()).toBe(1);
         });
 
-        test('stay while a node is pinned and are placed on the edge when revealed', async () => {
+        test('stay while a node keeps its highlight and are placed on the edge when revealed', async () => {
             const { page, root, shown } = await setup();
-            const pin = Array.from(root.querySelectorAll('.nodes .node'))
+            const body = Array.from(root.querySelectorAll('.nodes .node'))
                 .find(element => (d3.select(element).datum() as D3Node).id === 'namespace:a')!
-                .querySelector('.edge-pin')!;
-            pin.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+                .querySelector('.node-body')!;
+            body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
             await page.updateComplete;
             expect(shown()).toBe(1);
             const label = Array.from(root.querySelectorAll('.edge-labels g')).find(l => l.getAttribute('display') !== 'none')!;
@@ -7061,54 +7159,104 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(root.querySelector('.edges path')).toBe(path);
     });
 
-    test('the traffic tooltip follows the namespace body and clears when the pointer crosses onto the pin', async () => {
+    test('the traffic tooltip follows the namespace body and clears when the pointer crosses onto the arrow', async () => {
         const { page } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
         const root = page.shadowRoot!;
         const body = foldedBody(root, 'a');
-        const node = body.parentElement!;
-        const pin = node.querySelector('.edge-pin')!;
+        const arrow = body.parentElement!.querySelector('.namespace-expand')!;
         const tooltip = root.querySelector<HTMLElement>('#graph-tooltip')!;
-        node.dispatchEvent(new MouseEvent('mouseenter'));
-        pin.dispatchEvent(new MouseEvent('mouseenter'));
-        expect(tooltip.style.opacity).not.toBe('1');
-        body.dispatchEvent(new MouseEvent('mouseenter', { relatedTarget: pin }));
+        body.dispatchEvent(new MouseEvent('mouseenter'));
         expect(tooltip.querySelector('.node-tooltip-body')!.textContent).toBe('0 internal connections, 0 denied, 0 B.');
         expect(tooltip.style.opacity).toBe('1');
-        body.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: pin }));
-        pin.dispatchEvent(new MouseEvent('mouseenter', { relatedTarget: body }));
+        body.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: arrow }));
         expect(tooltip.style.opacity).toBe('0');
-        pin.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        expect(pin.getAttribute('aria-pressed')).toBe('true');
-        expect(body.isConnected).toBe(true);
     });
 
-    test('scoped pins identify workloads with the same name in different namespaces', async () => {
+    test('scoped node bodies identify workloads with the same name in different namespaces', async () => {
         const { page } = await aggregate([makeFlow({
             srcNs: 'a', dstNs: 'b', srcPod: 'api-abc12', dstPod: 'api-xyz34',
         })], false);
-        const pins = Array.from(page.shadowRoot!.querySelectorAll('.edge-pin'), pin => pin.getAttribute('aria-label'));
-        expect(pins.sort()).toEqual(['Keep edges highlighted for a/api', 'Keep edges highlighted for b/api']);
+        const labels = Array.from(page.shadowRoot!.querySelectorAll('.node-body[aria-pressed]'), body => body.getAttribute('aria-label'));
+        expect(labels.sort()).toEqual(['Highlight edges of a/api', 'Highlight edges of b/api']);
     });
 
-    test('folded and withheld namespaces expose separate keyboard-accessible edge pins', async () => {
+    test('Enter and Space on folded and withheld namespace bodies toggle their kept highlight without expanding', async () => {
         const { page, state } = await aggregate([
             makeFlow({ srcNs: 'a', dstNs: 'b' }),
             makeFlow({ srcNs: 'a', dstNs: 'b', dstPort: 81, dstDisclosure: EndpointDisclosure.Flow }),
         ]);
         const root = page.shadowRoot!;
-        for (const [name, control] of [['namespace b', '.namespace-expand[role="button"]'], ['undisclosed workloads in namespace b', '.node-body[role="button"]']]) {
-            const pin = root.querySelector<SVGTextElement>(`[aria-label="Keep edges highlighted for ${name}"]`)!;
-            const node = pin.closest('.node')!;
-            expect(node.querySelector(control)).not.toBeNull();
-            expect(pin.parentElement!.closest('[role="button"]')).toBeNull();
-            pin.focus();
-            expect(root.activeElement).toBe(pin);
+        // A button's children are hidden from assistive technology, so the arrow is not one of them.
+        expect(root.querySelector('.namespace-expand')!.closest('.node-body')).toBeNull();
+        for (const name of ['namespace b', 'undisclosed workloads in namespace b']) {
+            const body = root.querySelector<SVGGElement>(`.node-body[aria-label="Highlight edges of ${name}"]`)!;
+            expect(body.getAttribute('role')).toBe('button');
+            body.focus();
+            expect(root.activeElement).toBe(body);
             for (const [key, pressed] of [['Enter', 'true'], [' ', 'false']]) {
-                pin.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-                expect(pin.getAttribute('aria-pressed')).toBe(pressed);
+                expect(body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))).toBe(false);
+                expect(body.getAttribute('aria-pressed')).toBe(pressed);
                 expect(state._expandedNamespaces.size).toBe(0);
             }
+            expect(root.activeElement).toBe(body);
         }
+    });
+
+    test('a click on a node keeps its highlight alongside others, and a second click releases only that node', async () => {
+        const { page } = await aggregate([
+            makeFlow({ srcNs: 'a', dstNs: 'b' }),
+            makeFlow({ srcNs: 'c', dstNs: 'd', srcIP: '10.0.1.1', dstIP: '10.0.1.2' }),
+        ]);
+        const root = page.shadowRoot!;
+        const click = (namespace: string) => foldedBody(root, namespace)
+            .dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+        const pressed = () => Array.from(root.querySelectorAll('.node-body[aria-pressed="true"]'), body => body.getAttribute('aria-label'));
+        expect(root.querySelectorAll('.node-body[aria-pressed="false"]')).toHaveLength(4);
+        click('a');
+        expect(pressed()).toEqual(['Highlight edges of namespace a']);
+        click('c');
+        expect(pressed().sort()).toEqual(['Highlight edges of namespace a', 'Highlight edges of namespace c']);
+        click('a');
+        expect(pressed()).toEqual(['Highlight edges of namespace c']);
+    });
+
+    test('a click on empty map space or an expanded hull releases every kept highlight, and one on an edge or a header does not', async () => {
+        const { page, state } = await aggregate([
+            makeFlow({ srcNs: 'a', dstNs: 'b' }),
+            makeFlow({ srcNs: 'c', dstNs: 'd', srcIP: '10.0.1.1', dstIP: '10.0.1.2' }),
+        ]);
+        state._toggleNamespace('c');
+        await page.updateComplete;
+        const root = page.shadowRoot!;
+        const click = (target: Element) => target.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+        const pressed = () => root.querySelectorAll('.node-body[aria-pressed="true"]').length;
+        const keep = () => { click(foldedBody(root, 'a')); click(foldedBody(root, 'b')); };
+        keep();
+        click(root.querySelector('.edges path')!);
+        await page.updateComplete;
+        expect(root.querySelector('.edge-details')).not.toBeNull();
+        expect(pressed()).toBe(2);
+        click(root.querySelector('#graph-svg')!);
+        expect(pressed()).toBe(0);
+        keep();
+        click(root.querySelector('.ns-hulls .namespace-boundary')!);
+        expect(pressed()).toBe(0);
+        keep();
+        click(root.querySelector('.namespace-header')!);
+        await page.updateComplete;
+        expect(state._expandedNamespaces.size).toBe(0);
+        expect(pressed()).toBe(2);
+    });
+
+    test('the expand arrow expands a namespace without keeping its highlight', async () => {
+        const { page, state } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
+        const root = page.shadowRoot!;
+        const body = foldedBody(root, 'a');
+        body.parentElement!.querySelector('.namespace-expand')!
+            .dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true }));
+        expect(body.getAttribute('aria-pressed')).toBe('false');
+        await page.updateComplete;
+        expect(state._expandedNamespaces.has('a')).toBe(true);
     });
 
     test('keeps redacted and external endpoints distinct and never expands them', async () => {
@@ -7202,7 +7350,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
                 return [datum.id ?? datum.edgeKey, el.getAttribute('opacity')];
             }));
         const hovered = visualization();
-        a.querySelector('.edge-pin')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        a.querySelector('.node-body')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         a.dispatchEvent(new MouseEvent('mouseleave'));
         expect(visualization()).toEqual(hovered);
         expect(root.querySelectorAll('.edges path')).toHaveLength(2);
@@ -7210,7 +7358,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect((simulation.force('link') as d3.ForceLink<PositionedNode, d3.SimulationLinkDatum<PositionedNode>>).links()).toHaveLength(1);
         expect(simulation.nodes().map(n => [n.x, n.y])).toEqual(positions);
         expect(restart).not.toHaveBeenCalled();
-        a.querySelector('.edge-pin')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        a.querySelector('.node-body')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         expect(root.querySelectorAll('.edges path')).toHaveLength(1);
         expect(await count()).toBe('1 of 3 edges');
         state._edgeLimit = 0;
@@ -7284,7 +7432,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         const node = (namespace: string) => Array.from(root.querySelectorAll('.nodes .node'))
             .find(element => (d3.select(element).datum() as PositionedNode).id === `namespace:${namespace}`)!;
         const mark = async (namespace: string) => {
-            node(namespace).querySelector('.edge-pin')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            node(namespace).querySelector('.node-body')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
             await page.updateComplete;
         };
         const svg = root.querySelector<SVGSVGElement>('#graph-svg')!;
@@ -7307,7 +7455,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(opacity('namespace:c|namespace:d')).toBe('0.1');
         expect(opacity('namespace:d|namespace:e')).toBe('0.1');
         expect(node('d').getAttribute('opacity')).toBe('0.2');
-        expect(root.querySelector('.map-toolbar')!.textContent).toContain('Click ↔ to keep the highlight');
+        expect(root.querySelector('.map-toolbar')!.textContent).toContain('Click a node to keep its highlight');
         node('e').dispatchEvent(new MouseEvent('mouseenter'));
         expect(drawn()).toEqual([...pinnedEdges, 'namespace:e|namespace:f']);
         expect(opacity('namespace:a|namespace:b')).toBe('1');
@@ -7347,7 +7495,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         await page.updateComplete;
         const root = page.shadowRoot!;
         const mark = Array.from(root.querySelectorAll('.nodes .node'))
-            .find(element => (d3.select(element).datum() as PositionedNode).id === 'namespace:a')!.querySelector('.edge-pin')!;
+            .find(element => (d3.select(element).datum() as PositionedNode).id === 'namespace:a')!.querySelector('.node-body')!;
         expect(root.querySelectorAll('.edges path')).toHaveLength(2);
         mark.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await page.updateComplete;
@@ -7372,14 +7520,14 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         await page.updateComplete;
         const root = page.shadowRoot!;
         const toolbar = () => root.querySelector('.map-toolbar')!.textContent!;
-        const mark = root.querySelector('.edge-pin')!;
+        const mark = root.querySelector('.node-body')!;
         expect(toolbar()).toContain('Expanded namespaces, highlighted nodes, and selected edges can show more than 50 edges.');
         for (let i = 0; i < 2; i++) {
             mark.dispatchEvent(new MouseEvent('click', { bubbles: true }));
             await page.updateComplete;
             expect(root.querySelector('.map-edge-count')!.textContent).toBe('1 of 1 edges');
             expect(mark.getAttribute('aria-pressed')).toBe(i === 0 ? 'true' : 'false');
-            expect(toolbar()).toContain('Click ↔ to keep the highlight; click again to release it');
+            expect(toolbar()).toContain('Click a node to keep its highlight; click it again or click empty space to release it.');
         }
         state._clusterWide = false;
         await page.updateComplete;
@@ -7390,26 +7538,31 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(toolbar()).not.toContain('can show more than');
     });
 
-    test.each(['mouse', 'touch'])('%s activation of an edge marker does not pin the node position', async input => {
+    test.each(['mouse', 'touch'])('a %s click on a node keeps its highlight without pinning its position', async input => {
         vi.stubGlobal('navigator', { maxTouchPoints: 1 });
         const { page, state } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
         const simulation = state._simulation.stop().alpha(0);
         simulation.on('end')!.call(simulation);
         await page.updateComplete;
-        const marker = page.shadowRoot!.querySelector('.edge-pin')!;
+        const marker = page.shadowRoot!.querySelector('.node-body')!;
         const node = d3.select(marker).datum() as D3Node;
         if (input === 'mouse') {
-            const down = new MouseEvent('mousedown', { bubbles: true, clientX: 40, clientY: 50 });
-            Object.defineProperty(down, 'view', { value: window });
-            marker.dispatchEvent(down);
+            for (const type of ['mousedown', 'mouseup']) {
+                const event = new MouseEvent(type, { bubbles: true, clientX: 40, clientY: 50 });
+                Object.defineProperty(event, 'view', { value: window });
+                (type === 'mousedown' ? marker : window).dispatchEvent(event);
+            }
         } else {
             const contact = { identifier: 1, target: marker, clientX: 40, clientY: 50 } as Touch;
-            marker.dispatchEvent(new TouchEvent('touchstart', {
-                bubbles: true, cancelable: true,
-                touches: [contact], targetTouches: [contact], changedTouches: [contact],
-            }));
+            for (const type of ['touchstart', 'touchend']) {
+                const active = type === 'touchend' ? [] : [contact];
+                marker.dispatchEvent(new TouchEvent(type, {
+                    bubbles: true, cancelable: true,
+                    touches: active, targetTouches: active, changedTouches: [contact],
+                }));
+            }
         }
-        marker.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        marker.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
         await page.updateComplete;
         expect(marker.getAttribute('aria-pressed')).toBe('true');
         expect(node.userPinned).not.toBe(true);
@@ -7444,7 +7597,7 @@ test('single-namespace maps keep workloads while limiting edges and retaining se
     expect(page.shadowRoot!.querySelectorAll('.edges path')).toHaveLength(1);
 });
 
-test('closing the details of an edge drawn only while selected moves focus to the map', async () => {
+test.each(['close button', 'edge'])('Escape on the %s closes the details of an edge drawn only while selected and moves focus to the map', async target => {
     const page = await mount(async () => sseResponse([]));
     await vi.advanceTimersByTimeAsync(0);
     page.viewMode = 'map';
@@ -7465,7 +7618,9 @@ test('closing the details of an edge drawn only while selected moves focus to th
     expect(hitPath()).toBeDefined();
     const close = root.querySelector<HTMLButtonElement>('.edge-details-close')!;
     expect(root.activeElement).toBe(close);
-    close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const focused = target === 'edge' ? hitPath()! : close;
+    focused.focus();
+    focused.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await vi.advanceTimersByTimeAsync(0);
     expect(hitPath()).toBeUndefined();
     expect(root.activeElement).toBe(root.querySelector('#graph-svg'));

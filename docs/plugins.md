@@ -1353,7 +1353,7 @@ a plugin" above:
 | --- | --- | --- |
 | `registerRoute` | Router | Adds a whole new page at `route.path`, rendering `route.tag`'s custom element. |
 | `registerSidebarEntry` | Sidebar | Adds a nav entry linking to `entry.path`; nests under `entry.parentPath` if set. |
-| `registerNodeCardProvider` | Service Map node card | Adds data or links below the map's own rows on the card that opens when the user right-clicks a node, presses Enter or Space on it, or activates it with assistive technology. Multiple plugins can contribute to one card. |
+| `registerNodeCardProvider` | Service Map node card | Adds data or links below the map's own rows on the card that opens when the user right-clicks a node, or focuses it and presses Shift+F10 or the context menu key, or presses Enter or Space on a node inside an expanded Namespace. Multiple plugins can contribute to one card. |
 | `registerEdgeExtraRenderer` | Service map edge details card | Called with an `EdgeSelection` on each selection change; return `null` to render nothing. |
 | `registerFlowTableColumnsProcessor` | Flow list table | Plugin-added columns aren't sortable — only built-in columns carry the sort key. |
 | `registerLandingPageTab` | Overview landing page | Adds a tab rendering `tab.tag`'s custom element. `tab.id` must not be `traffic-inventory` or another plugin's id. |
@@ -1369,16 +1369,19 @@ stay in sync with what the host actually expects.
 
 ### Service Map node cards
 
-Every Service Map node has a card. Right-click the node, or focus it and
-press Enter or Space, to open it. Assistive technology can activate the node
-as a button. Touch devices that send no context-menu event on long-press,
-such as iOS and iPadOS Safari, cannot open a card. A divider follows the card's
-heading, which names the node. A folded Namespace's card then shows its internal
-traffic, a withheld Namespace's shows why its workloads are not shown, and an
-External or Undisclosed node's shows what it stands for. A workload or Service
-has no such row. Next comes a summary of all the node's traffic with other
-nodes, including edges the busiest-edges limit does not draw. Rows from node
-card providers follow below another divider.
+Every Service Map node has a card. Right-click the node, or focus it and press
+Shift+F10 or the context menu key, to open it. A left click, Enter, Space or
+activation by assistive technology toggles the node's kept edge highlight
+instead. A node inside an expanded Namespace keeps no highlight, so Enter,
+Space or activation by assistive technology opens its card. A finger tap is a
+click, and touch devices that send no context-menu event on long-press, such as
+iOS and iPadOS Safari, cannot open a card. A divider follows the card's
+heading, which names the node. A folded Namespace's card then shows its
+internal traffic, a withheld Namespace's shows why its workloads are not shown,
+and an External or Undisclosed node's shows what it stands for. A workload or
+Service has no such row. Next comes a summary of all the node's traffic with
+other nodes, including edges the busiest-edges limit does not draw. Rows from
+node card providers follow below another divider.
 
 Register the provider in the plugin's manifest `entry`. The
 [pod-counter example](../plugins/examples/pod-counter/src/index.ts) adds a Pod
