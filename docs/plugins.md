@@ -1017,13 +1017,14 @@ shape.
 
 - `clusterAdmin: true` passes only for a user whose access summary reports
   `clusterAdmin`. It decides visibility alone: `namespaceScope` and `resources`
-  beside it are ignored for visibility. `namespaceScope` still enables Namespace
-  scope behavior for admins who see the page.
+  beside it are ignored for visibility. On a route, `namespaceScope` still
+  enables Namespace scope behavior for admins who see the page.
 - `resources` lists permission queries. Without `namespaceScope`, a plain array
   or `{ allOf: [...] }` needs every query to pass `can()`, and
   `{ anyOf: [...] }` needs one. `can()` treats an unknown verdict (incomplete
   rules) as passing, the same as for the built-in pages. It must not be empty.
-- `namespaceScope: true` declares a Namespace-aware page (see below).
+- `namespaceScope: true` declares a Namespace-aware page, except on an Overview
+  tab (see below).
 
 ```js
 // Cluster admins only.
@@ -1042,8 +1043,11 @@ shape.
 **Namespace-aware pages.** A page that shows content for one Namespace or all of
 them follows the rules in
 [namespace-scope-ux.md](design/namespace-scope-ux.md). `namespaceScope: true`
-declares it. Unless `clusterAdmin: true` limits visibility to admins, the host
-applies the same availability rule as for Overview and Flow Visibility, from
+declares it. An Overview tab is the exception: the Overview is already a
+Namespace-aware page, so on a tab `namespaceScope` only applies the availability
+rule below and supplies the `resources` that a picker without its own uses.
+Unless `clusterAdmin: true` limits visibility to admins, the host applies the
+same availability rule as for Overview and Flow Visibility, from
 the cluster-scoped access summary alone (no per-Namespace check):
 
 - The page is denied only when `resources` (a plain array or `anyOf`) is set and
@@ -1158,7 +1162,9 @@ Both the element and the headless API use the host's adapter; neither requires
 forwarding scope events. The route must declare `requires.namespaceScope: true`
 for the React host to update `?namespace=` and remember the last scope chosen.
 On a route without that declaration, a pick only changes the picker's local
-state; the host still handles session expiry. A host that loads federated routes
+state; the host still handles session expiry. An Overview tab's picker always
+updates `?namespace=` and the last scope, declared or not: the scope belongs
+to `/overview`, shared by its tabs. A host that loads federated routes
 must publish an adapter before mounting plugins, and a federated page must pass
 its router's query as `locationSearch`. The adapter's optional `getResources()`
 returns the current page's declared permissions, read when access loads so
