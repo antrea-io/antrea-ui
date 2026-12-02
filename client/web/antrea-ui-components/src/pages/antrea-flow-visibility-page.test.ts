@@ -3683,6 +3683,55 @@ describe('AntreaFlowVisibilityPage — collapsed peers in the service map', () =
         expect(rows).toEqual(expect.arrayContaining(['Allowed', 'Denied', 'Unprotected', 'Service (destination only)', 'Workload', 'External', 'Undisclosed (in cluster)']));
     });
 
+    test('the Legend button starts expanded and toggles the rows it controls', async () => {
+        const { page } = await graphFor([makeFlow()]);
+        const root = page.shadowRoot!;
+        const button = root.querySelector<HTMLButtonElement>('.map-legend button')!;
+        const rows = root.getElementById(button.getAttribute('aria-controls')!)!;
+        expect(button.type).toBe('button');
+        expect(button.textContent!.trim()).toBe('Legend');
+        expect(rows.querySelectorAll('.legend-row').length).toBeGreaterThan(0);
+        expect(button.getAttribute('aria-expanded')).toBe('true');
+        expect(rows.hidden).toBe(false);
+
+        button.click();
+        await page.updateComplete;
+        expect(button.getAttribute('aria-expanded')).toBe('false');
+        expect(rows.hidden).toBe(true);
+
+        button.click();
+        await page.updateComplete;
+        expect(button.getAttribute('aria-expanded')).toBe('true');
+        expect(rows.hidden).toBe(false);
+    });
+
+    test('a collapsed legend stays collapsed when new flows redraw the map', async () => {
+        const encoder = new TextEncoder();
+        let controller!: ReadableStreamDefaultController<Uint8Array>;
+        const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
+        const page = await mount(async () => new Response(stream, { status: 200 }));
+        controller.enqueue(encoder.encode(flowEventChunk([makeFlow({ dstPod: 'server-xyz34' })])));
+        await vi.advanceTimersByTimeAsync(1000);
+        page.viewMode = 'map';
+        await page.updateComplete;
+        const root = page.shadowRoot!;
+        const button = root.querySelector<HTMLButtonElement>('.map-legend button')!;
+        button.click();
+        await page.updateComplete;
+        const nodeNames = () => Array.from(root.querySelectorAll('#graph-svg .nodes .node text')).map(t => t.textContent);
+        expect(nodeNames()).not.toContain('other');
+
+        controller.enqueue(encoder.encode(flowEventChunk([
+            makeFlow({ dstPod: 'other-abc12', srcIP: '10.0.0.9', dstIP: '10.0.0.10' }),
+        ])));
+        await vi.advanceTimersByTimeAsync(1000);
+        await page.updateComplete;
+
+        expect(nodeNames()).toContain('other');
+        expect(root.querySelector('.map-legend button')!.getAttribute('aria-expanded')).toBe('false');
+        expect(root.querySelector<HTMLElement>('.map-legend-rows')!.hidden).toBe(true);
+    });
+
     // The node and the edge are the same before and after: the second flow reaches the same node
     // without the Service, so only its shape says it stopped being the Service alone.
     test('the shape follows a Service node that stops being service-only', async () => {

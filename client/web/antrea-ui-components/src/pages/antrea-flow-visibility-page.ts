@@ -1149,7 +1149,15 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         .map-control-btn:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--antrea-color-text, #e9ecef); }
         .map-control-btn:focus-visible { outline: 2px solid var(--antrea-color-primary, #0079b8); outline-offset: 1px; }
         .map-control-btn:disabled, .map-control-btn[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
-        .map-legend-title { font-weight: 600; margin-bottom: 2px; }
+        .map-legend-title {
+            display: flex; align-items: center; gap: 4px; padding: 0; cursor: pointer;
+            background: none; border: 0; border-radius: 2px;
+            color: inherit; font: inherit; font-weight: 600; line-height: inherit;
+        }
+        .map-legend-title:hover { color: var(--antrea-color-text, #e9ecef); }
+        .map-legend-title:focus-visible { outline: 2px solid var(--antrea-color-primary, #0079b8); outline-offset: 1px; }
+        .map-legend-title svg { fill: currentColor; }
+        .map-legend-rows { margin-top: 2px; }
         .legend-row { display: flex; align-items: center; gap: 6px; }
         .edge-details {
             grid-area: 1 / 1; place-self: start end; margin: 10px 10px 0 0;
@@ -1300,6 +1308,8 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     @state() private _shownEdgeCount = 0;
     @state() private _totalEdgeCount = 0;
     @state() private _expandedNamespaces = new Set<string>();
+    // The legend opens expanded on every page load; collapsing it is not kept across page loads.
+    @state() private _legendExpanded = true;
     private _keyboardToggleNamespace: string | null = null;
     private _busiestEdges = new Set<string>();
     private _pinnedNodes = new Set<string>();
@@ -3067,16 +3077,23 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 ${this._mapLayoutStatic && !this._mapLayoutSnapshot ? html`<div class="map-loading" role="status">Loading map…</div>` : nothing}
                 <div id="graph-tooltip" class="map-tooltip" part="map-tooltip"></div>
                 <div class="map-legend" part="map-legend">
-                    <div class="map-legend-title">Legend</div>
-                    ${POLICY_OUTCOMES.map(({ edgeRole, label }) => html`
-                        <div class="legend-row"><svg width="24" height="6"><line x1="0" y1="3" x2="24" y2="3" style="stroke:${EDGE_COLOR_VAR[edgeRole]}" stroke-width="${EDGE_STROKE_WIDTH}"/></svg><span>${label}</span></div>
-                    `)}
-                    <div class="legend-row"><svg width="24" height="6"><line x1="0" y1="3" x2="24" y2="3" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4"/></svg><span>Policy outcome varies by connection</span></div>
-                    <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nsHullFill};stroke:${MAP_COLOR_VAR.nsHullStroke}" stroke-width="1" stroke-dasharray="4,2"/></svg><span>Namespace</span></div>
-                    <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="6" ry="6" style="fill:${MAP_COLOR_VAR.nodeFill};stroke:${MAP_COLOR_VAR.nodeStroke}" stroke-width="1.5"/></svg><span>Service (destination only)</span></div>
-                    <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nodeFill};stroke:${MAP_COLOR_VAR.nodeStroke}" stroke-width="1.5"/></svg><span>Workload</span></div>
-                    <div class="legend-row"><svg width="24" height="14"><polygon points="12,1 23,7 12,13 1,7" style="fill:${MAP_COLOR_VAR.externalFill};stroke:${MAP_COLOR_VAR.externalStroke}" stroke-width="1.5"/></svg><span>External</span></div>
-                    <div class="legend-row"><svg width="24" height="14"><polygon points="12,1 23,7 12,13 1,7" style="fill:${MAP_COLOR_VAR.undisclosedFill};stroke:${MAP_COLOR_VAR.undisclosedStroke}" stroke-width="1.5"/></svg><span>Undisclosed (in cluster)</span></div>
+                    <button type="button" class="map-legend-title" aria-expanded=${this._legendExpanded ? 'true' : 'false'}
+                        aria-controls="map-legend-rows" @click=${() => { this._legendExpanded = !this._legendExpanded; }}>
+                        <svg width="10" height="10" viewBox="-5 -5 10 10" aria-hidden="true">
+                            <path d=${DISCLOSURE_TRIANGLE} transform=${this._legendExpanded ? 'rotate(90)' : nothing}/>
+                        </svg>Legend
+                    </button>
+                    <div id="map-legend-rows" class="map-legend-rows" ?hidden=${!this._legendExpanded}>
+                        ${POLICY_OUTCOMES.map(({ edgeRole, label }) => html`
+                            <div class="legend-row"><svg width="24" height="6"><line x1="0" y1="3" x2="24" y2="3" style="stroke:${EDGE_COLOR_VAR[edgeRole]}" stroke-width="${EDGE_STROKE_WIDTH}"/></svg><span>${label}</span></div>
+                        `)}
+                        <div class="legend-row"><svg width="24" height="6"><line x1="0" y1="3" x2="24" y2="3" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4"/></svg><span>Policy outcome varies by connection</span></div>
+                        <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nsHullFill};stroke:${MAP_COLOR_VAR.nsHullStroke}" stroke-width="1" stroke-dasharray="4,2"/></svg><span>Namespace</span></div>
+                        <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="6" ry="6" style="fill:${MAP_COLOR_VAR.nodeFill};stroke:${MAP_COLOR_VAR.nodeStroke}" stroke-width="1.5"/></svg><span>Service (destination only)</span></div>
+                        <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nodeFill};stroke:${MAP_COLOR_VAR.nodeStroke}" stroke-width="1.5"/></svg><span>Workload</span></div>
+                        <div class="legend-row"><svg width="24" height="14"><polygon points="12,1 23,7 12,13 1,7" style="fill:${MAP_COLOR_VAR.externalFill};stroke:${MAP_COLOR_VAR.externalStroke}" stroke-width="1.5"/></svg><span>External</span></div>
+                        <div class="legend-row"><svg width="24" height="14"><polygon points="12,1 23,7 12,13 1,7" style="fill:${MAP_COLOR_VAR.undisclosedFill};stroke:${MAP_COLOR_VAR.undisclosedStroke}" stroke-width="1.5"/></svg><span>Undisclosed (in cluster)</span></div>
+                    </div>
                 </div>
                 <div class="map-controls" part="map-controls" role="group" aria-label="Map controls">
                     ${this._clusterWide ? html`
