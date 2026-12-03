@@ -29,10 +29,29 @@ body {
     margin: 0;
 }
 
+/*
+ * The shell is exactly one viewport tall, not at least one: the header keeps its own height, and
+ * .app-body takes the rest, so the sidebar always reaches the bottom edge of the window and the
+ * document itself no longer scrolls: .app-content below does, as do the nav's item list, the login
+ * page and the banners. With min-height the document grew to fit the page instead, and scrolling
+ * it carried the sidebar away with the page. 100dvh rather than 100vh: it follows a mobile
+ * browser's toolbars as they show and hide, where 100vh is the taller toolbar-hidden height and
+ * would put the bottom of the content out of reach.
+ */
 .app-shell {
     display: flex;
     flex-direction: column;
-    min-height: 100vh;
+    height: 100dvh;
+}
+
+/*
+ * The banners cannot be closed and no longer scroll away with the document, so their area is capped
+ * and scrolls on its own: in a short window .app-body always keeps most of the height.
+ */
+.app-banners {
+    flex-shrink: 0;
+    max-height: 25dvh;
+    overflow-y: auto;
 }
 
 .app-header {
@@ -121,6 +140,7 @@ antrea-nav:not([expanded]) antrea-nav-group::part(toggle) {
     display: none;
 }
 
+/* antrea-nav is stretched to this row's height; a menu longer than that scrolls inside it. */
 .app-body {
     display: flex;
     flex: 1;
@@ -131,6 +151,12 @@ antrea-nav:not([expanded]) antrea-nav-group::part(toggle) {
     flex: 1;
     padding: var(--antrea-space-md, 1rem);
     min-width: 0;
+    overflow-y: auto;
+}
+
+/* The login page stands in for the nav and .app-content inside .app-body, so it needs its own
+   scrolling for a window too short to show the whole form. */
+.app-body > antrea-login-page {
     overflow-y: auto;
 }
 
