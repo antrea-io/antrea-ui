@@ -23,7 +23,10 @@ import type { PositionedNode } from '../lib/service-map-layout';
 import { SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT } from '../lib/namespace-scope';
 import type { ScopeChangeDetail, ScopeChosenDetail } from '../lib/namespace-scope';
 import type { AntreaFlowVisibilityPage, D3Node } from './antrea-flow-visibility-page';
-import { edgeLabelPosition, edgePinPosition, NodeIndex, nodeBoundary, searchFilterOptions, typedNamespace, typedPod, typedService } from './antrea-flow-visibility-page';
+import {
+    EDGE_TOOLTIP_HINT, edgeLabelPosition, edgePinPosition, NodeIndex, nodeBoundary, searchFilterOptions,
+    typedNamespace, typedPod, typedService,
+} from './antrea-flow-visibility-page';
 import { FLOW_QUERY_STATE_EVENT } from '../lib/flow-stream';
 import type { FlowQuery, FlowQueryStateDetail, FlowStreamFilter } from '../lib/flow-stream';
 import { resetAccessSummary } from '../lib/access-api';
@@ -1726,6 +1729,22 @@ describe('Service Map plugin node cards', () => {
         expect(getItems.mock.calls[0][1].aborted).toBe(true);
         expect(root.querySelector('.node-body[aria-label="namespace dev"]')).toBeNull();
         expect(root.querySelector('.namespace-header text')!.textContent).toContain('dev');
+    });
+
+    test('the folded Namespace and edge tooltip hints are italic in the map tooltip muted colour', async () => {
+        const page = await mountMap([makeFlow({ srcNs: 'dev', dstNs: 'prod' })], '/?namespace=_all');
+        page.style.setProperty('--antrea-color-map-tooltip-muted', 'rgb(1, 2, 3)');
+        const root = page.shadowRoot!;
+        const tooltip = root.querySelector<HTMLElement>('#graph-tooltip')!;
+        const hint = () => {
+            const line = tooltip.lastElementChild!;
+            const style = getComputedStyle(line);
+            return [line.textContent, line.className, style.fontStyle, style.color];
+        };
+        root.querySelector('.node-body[aria-label="namespace dev"]')!.dispatchEvent(new MouseEvent('mouseenter'));
+        expect(hint()).toEqual(['Right-click for details.', 'map-tooltip-hint', 'italic', 'rgb(1, 2, 3)']);
+        root.querySelector('.edges path')!.dispatchEvent(new MouseEvent('mouseenter'));
+        expect(hint()).toEqual([EDGE_TOOLTIP_HINT, 'map-tooltip-hint', 'italic', 'rgb(1, 2, 3)']);
     });
 
     test('aborts on invalid URL scope and dismisses a clipped anchor without closing a newer card', async () => {
@@ -5130,6 +5149,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         expect(Number(paths[1].getAttribute('stroke-width'))).toBe(initialWidth);
         expect(tooltip.style.opacity).toBe('1');
         expect(tooltip.textContent).toContain('TCP(8080)');
+        expect(tooltip.lastElementChild!.textContent).toBe(EDGE_TOOLTIP_HINT);
         hit.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 60, clientY: 70 }));
         expect([tooltip.style.left, tooltip.style.top]).toEqual(['72px', '82px']);
         target.dispatchEvent(new MouseEvent('mouseleave'));
@@ -5145,7 +5165,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         target.dispatchEvent(new MouseEvent('mouseenter'));
         expect(tooltip.textContent).toContain('2 connections');
         expect(tooltip.textContent).toContain('TCP(443)');
-        expect(tooltip.lastElementChild!.textContent).toBe('Dropped · Unprotected');
+        expect(tooltip.lastElementChild!.previousElementSibling!.textContent).toBe('Dropped · Unprotected');
         hit.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await page.updateComplete;
         expect(root.querySelector('.edge-details')!.textContent).toContain('2 connections');
@@ -5175,7 +5195,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         expect(path.getAttribute('stroke-dasharray')).toBeTruthy();
         path.dispatchEvent(new MouseEvent('mouseenter'));
         const tip = root.querySelector('#graph-tooltip')!;
-        expect(tip.lastElementChild!.textContent).toBe('Allowed · Dropped');
+        expect(tip.lastElementChild!.previousElementSibling!.textContent).toBe('Allowed · Dropped');
         expect(Array.from(root.querySelectorAll('.edge-labels tspan'), line => line.textContent)).toEqual([
             'TCP/80 +1', 'allowed · denied',
         ]);
@@ -5255,7 +5275,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
             expect(path.hasAttribute('stroke-dasharray')).toBe(Boolean(label));
             const lines = Array.from(root.querySelectorAll('.edge-labels tspan'), line => line.textContent);
             expect(lines.slice(1)).toEqual(label ? [label] : []);
-            expect(root.querySelector('#graph-tooltip')!.lastElementChild!.textContent).toBe(summary);
+            expect(root.querySelector('#graph-tooltip')!.lastElementChild!.previousElementSibling!.textContent).toBe(summary);
             expect(Array.from(root.querySelectorAll('.connection-outcome'), el => el.textContent)).toEqual(outcomes);
         }
     });

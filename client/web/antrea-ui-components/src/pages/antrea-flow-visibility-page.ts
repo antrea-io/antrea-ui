@@ -1133,8 +1133,19 @@ function collapsedNamespaceTooltip(namespace: string): string {
     return `Workloads in ${namespace} are not shown. Seeing them requires watch on flows or get on flows/identity in ${namespace}.`;
 }
 
+/** The last line of an edge's tooltip. The tooltip shows only on pointer hover, and a click on
+ * any part of the edge that shows it opens the edge's details. */
+export const EDGE_TOOLTIP_HINT = 'Click the edge to view more details.';
 /** The last line of a folded or withheld Namespace's tooltip. A right-click on any node opens its card. */
 const NAMESPACE_TOOLTIP_HINT = 'Right-click for details.';
+
+/** A map tooltip's instruction line, styled apart from the data lines above it. */
+function tooltipHint(text: string): HTMLDivElement {
+    const hint = document.createElement('div');
+    hint.className = 'map-tooltip-hint';
+    hint.textContent = text;
+    return hint;
+}
 
 /** Renders one cell of the list that redaction may have emptied. The mark goes in the cell and
  * not on the row: a row-level marker cannot say *which* field was withheld, and it leaves a
@@ -1264,6 +1275,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             color: var(--antrea-color-map-tooltip-text, #d0dae0); line-height: 1.5; max-width: 320px;
             z-index: 100; transition: opacity 150ms ease; pointer-events: none;
         }
+        .map-tooltip-hint { margin-top: 4px; font-style: italic; color: var(--antrea-color-map-tooltip-muted, #adbbc4); }
         .map-legend {
             position: absolute; bottom: 10px; left: 10px;
             background: var(--antrea-color-map-legend-bg, rgba(20,32,40,0.9));
@@ -2853,6 +2865,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         tip.append(div(`↑ ${formatBytes(edge.totalBytesForward)}   ↓ ${formatBytes(edge.totalBytesReverse)}`));
         if (this._following && edge.bitRate > 0) tip.append(div(`Throughput: ${formatBitRate(edge.bitRate)}`));
         tip.append(div(CONNECTION_OUTCOMES.filter(o => edge.outcomes.has(o)).join(' · ')));
+        tip.append(tooltipHint(EDGE_TOOLTIP_HINT));
         tip.style.opacity = '1';
     }
 
@@ -2880,11 +2893,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         text.className = 'node-tooltip-body';
         text.style.maxWidth = '260px';
         tip.append(header, text);
-        if (hint) {
-            const instruction = document.createElement('div');
-            instruction.textContent = hint;
-            tip.append(instruction);
-        }
+        if (hint) tip.append(tooltipHint(hint));
         this._hoveredEdgeKey = null;
         this._positionTooltip(event);
         tip.style.opacity = '1';
