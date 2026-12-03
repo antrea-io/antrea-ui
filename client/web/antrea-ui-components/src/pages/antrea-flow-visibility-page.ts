@@ -18,6 +18,7 @@ import { state, query, property } from 'lit/decorators.js';
 import * as d3 from 'd3';
 import { busiestMapEdges } from '../lib/service-map-edges.js';
 import { reconcileMapNodes, clusterMapNodes, pinMapNodes, seedNamespaceTransition, separateFromNamespaces, nodeBounds, restoreMapPositions } from '../lib/service-map-layout.js';
+import { loadNodeCardItems, type NodeCardProvider, type NodeSelection } from '../lib/node-card.js';
 import { pageStyles, pickerStyles } from '../lib/styles.js';
 import { SCOPE_ALL, scopeToValue, valueToScope } from '../lib/namespace-scope.js';
 import { createNamespaceScope } from '../lib/namespace-scope-controller.js';
@@ -309,6 +310,83 @@ interface WorkloadNode {
     addresses?: Set<string>;
     internal?: { connections: number; denied: number; bytes: number };
 }
+function nodeToSelection(node: D3Node): NodeSelection {
+    switch (node.kind) {
+        case 'workload':
+            return node.serviceOnly
+                ? { kind: 'service', name: node.shortName, namespace: node.namespace }
+                : { kind: 'workload', label: node.shortName, namespace: node.namespace || undefined };
+        case 'namespace':
+        case 'undisclosedNamespace': return { kind: node.kind, namespace: node.namespace };
+        default: return { kind: node.kind };
+    }
+}
+
+/** The noun a node card's header puts before the node's name. */
+function nodeKindLabel(node: NodeSelection): string {
+    switch (node.kind) {
+        case 'namespace':
+        case 'undisclosedNamespace': return 'Namespace';
+        case 'service': return 'Service';
+        case 'workload': return 'Workload';
+        default: return '';
+    }
+}
+
+// Client rects include ancestor CSS scaling, while client and offset dimensions are in local CSS pixels.
+function axisScale(visualSize: number, layoutSize: number): number {
+    return layoutSize && visualSize ? visualSize / layoutSize : 1;
+}
+
+function clippingAncestors(container: Element | null) {
+    const clips = /^(auto|scroll|overlay|hidden|clip)$/;
+    const ancestors: { element: Element; clipsX: boolean; clipsY: boolean }[] = [];
+    for (let element = container; element && element !== document.documentElement;) {
+        const style = getComputedStyle(element);
+        const clipsX = clips.test(style.overflowX || style.overflow);
+        const clipsY = clips.test(style.overflowY || style.overflow);
+        if (clipsX || clipsY) ancestors.push({ element, clipsX, clipsY });
+        const root = element.getRootNode();
+        element = element.assignedSlot ?? element.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+    }
+    return ancestors;
+}
+
+function visibleMapBounds(map: DOMRect, clipping: ReturnType<typeof clippingAncestors>) {
+    let left = Math.max(map.left, 0);
+    let top = Math.max(map.top, 0);
+    let right = Math.min(map.right, window.innerWidth);
+    let bottom = Math.min(map.bottom, window.innerHeight);
+    for (const { element, clipsX, clipsY } of clipping) {
+        const rect = element.getBoundingClientRect();
+        if (clipsX) {
+            const scale = element instanceof HTMLElement ? axisScale(rect.width, element.offsetWidth) : 1;
+            const x = rect.left + element.clientLeft * scale;
+            left = Math.max(left, x);
+            right = Math.min(right, x + element.clientWidth * scale);
+        }
+        if (clipsY) {
+            const scale = element instanceof HTMLElement ? axisScale(rect.height, element.offsetHeight) : 1;
+            const y = rect.top + element.clientTop * scale;
+            top = Math.max(top, y);
+            bottom = Math.min(bottom, y + element.clientHeight * scale);
+        }
+    }
+    return { left, top, right, bottom };
+}
+
+interface OpenNodeCard {
+    anchor: SVGGElement;
+    id: string;
+    label: string;
+    /** What the card is about, shown in its header like a node tooltip's heading. */
+    heading: string;
+    kind: string;
+    request: AbortController;
+    slots: ReturnType<typeof loadNodeCardItems>;
+    clipping: ReturnType<typeof clippingAncestors>;
+}
+
 interface WorkloadEdge {
     source: string; target: string;
     connections: FlowEntry[];
@@ -458,7 +536,7 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
             if (internal) {
                 internal.connections++;
                 internal.bytes += flow.stats.octetTotalCount + flow.reverseStats.octetTotalCount;
-                if (entry.verdicts.some(v => OUTCOME_ROLES[verdictOutcome(v)] === 'drop')) internal.denied++;
+                if (isDenied(entry)) internal.denied++;
             }
             continue;
         }
@@ -513,8 +591,12 @@ function nodeLabel(graph: GraphData, id: string): string {
 }
 
 function edgeDestPorts(edge: WorkloadEdge): string {
+    return formatProtoPorts(edge.protoPorts);
+}
+
+function formatProtoPorts(protoPorts: ReadonlyMap<number, ReadonlySet<number>>): string {
     const destPortsList: string[] = [];
-    edge.protoPorts.forEach((ports, proto) => {
+    protoPorts.forEach((ports, proto) => {
         const name = getProtocolName(proto);
         destPortsList.push(ports.size > 0 ? `${name}(${Array.from(ports).sort((a, b) => a - b).join(', ')})` : name);
     });
@@ -574,6 +656,11 @@ type ConnectionOutcome = keyof typeof OUTCOME_ROLES;
 const CONNECTION_OUTCOMES = Object.keys(OUTCOME_ROLES) as ConnectionOutcome[];
 const CONNECTIONS_PER_PAGE = 25;
 
+/** Whether a rule dropped or rejected the connection in any of the verdicts it was reported with. */
+function isDenied(entry: FlowEntry): boolean {
+    return entry.verdicts.some(v => OUTCOME_ROLES[verdictOutcome(v)] === 'drop');
+}
+
 // One outcome per verdict even when policies matched in both directions.
 function verdictOutcome({ ingress, egress }: FlowVerdict): ConnectionOutcome {
     const actions = [ingress.action, egress.action];
@@ -615,19 +702,65 @@ function edgeLabel(edge: WorkloadEdge, mixed: boolean): string {
     return label;
 }
 
-function edgePinLabel(node: D3Node): string {
-    let name = node.shortName;
+/** A node's accessible name, unique in the graph: a folded and a withheld form of one Namespace
+ * can both be drawn, and workloads with the same name can be in different Namespaces. */
+function nodeName(node: D3Node): string {
     switch (node.kind) {
-        case 'workload': name = node.id; break;
-        case 'namespace': name = `namespace ${node.namespace}`; break;
-        case 'undisclosedNamespace': name = `undisclosed workloads in namespace ${node.namespace}`; break;
-        case 'undisclosed': name = `undisclosed peer (${node.id.slice('undisclosed-peer:'.length)})`; break;
+        case 'workload': return node.id;
+        case 'namespace': return `namespace ${node.namespace}`;
+        case 'undisclosedNamespace': return `undisclosed workloads in namespace ${node.namespace}`;
+        case 'undisclosed': return `undisclosed peer (${node.id.slice('undisclosed-peer:'.length)})`;
+        default: return node.shortName;
     }
-    return `Keep edges highlighted for ${name}`;
+}
+
+function edgePinLabel(node: D3Node): string {
+    return `Keep edges highlighted for ${nodeName(node)}`;
 }
 
 function namespaceTrafficTooltip(internal: NonNullable<WorkloadNode['internal']>): string {
-    return `${internal.connections} internal connections, ${internal.denied} denied, ${formatBytes(internal.bytes)}.`;
+    return `${countOf(internal.connections, 'internal connection')}, ${internal.denied} denied, ${formatBytes(internal.bytes)}.`;
+}
+
+function countOf(count: number, noun: string): string {
+    return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+/**
+ * The traffic a node card summarizes: every connection between the node and another node of the
+ * graph, including edges the busiest-edges limit leaves undrawn (hovering the node draws them all).
+ * A folded Namespace's internal connections have no edge, so they are counted only by its own
+ * `internal` counters. Bytes are what the node sent and received: the forward bytes of the
+ * connections it opened and the reverse bytes of those it accepted are sent, the rest received.
+ */
+function nodeTraffic(graph: GraphData, id: string) {
+    const traffic = {
+        incoming: 0, outgoing: 0, denied: 0, sent: 0, received: 0,
+        sources: new Set<string>(), destinations: new Set<string>(),
+        incomingPorts: new Map<number, Set<number>>(),
+    };
+    for (const edge of graph.edges) {
+        if (edge.source === id) {
+            traffic.outgoing += edge.connectionCount;
+            traffic.destinations.add(edge.target);
+            traffic.sent += edge.totalBytesForward;
+            traffic.received += edge.totalBytesReverse;
+        } else if (edge.target === id) {
+            traffic.incoming += edge.connectionCount;
+            traffic.sources.add(edge.source);
+            traffic.received += edge.totalBytesForward;
+            traffic.sent += edge.totalBytesReverse;
+            for (const [protocol, ports] of edge.protoPorts) {
+                const merged = traffic.incomingPorts.get(protocol) ?? new Set();
+                for (const port of ports) merged.add(port);
+                traffic.incomingPorts.set(protocol, merged);
+            }
+        } else {
+            continue;
+        }
+        traffic.denied += edge.connections.filter(isDenied).length;
+    }
+    return traffic;
 }
 
 function isNodeActivation(event: MouseEvent | KeyboardEvent): boolean {
@@ -992,13 +1125,16 @@ function appendLock(g: d3.Selection<SVGGElement, unknown, null, undefined>, x: n
         .style('fill', color);
 }
 
-/** The one definition of what a collapsed namespace's tooltip says, so the visible tooltip and
- * the accessible name cannot drift apart. Actionable on purpose: it names the grant that would
- * disclose the namespace, which is the whole reason this node gets a tooltip and the fully
- * anonymous one does not. */
+/** The one definition of what a collapsed namespace's tooltip says, so the visible tooltip, its
+ * card and its accessible description cannot drift apart. Actionable on purpose: it names the
+ * grant that would disclose the namespace, which is the whole reason this node gets a tooltip and
+ * the fully anonymous one does not. */
 function collapsedNamespaceTooltip(namespace: string): string {
     return `Workloads in ${namespace} are not shown. Seeing them requires watch on flows or get on flows/identity in ${namespace}.`;
 }
+
+/** The last line of a folded or withheld Namespace's tooltip. A right-click on any node opens its card. */
+const NAMESPACE_TOOLTIP_HINT = 'Right-click for details.';
 
 /** Renders one cell of the list that redaction may have emptied. The mark goes in the cell and
  * not on the row: a row-level marker cannot say *which* field was withheld, and it leaves a
@@ -1149,6 +1285,11 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         .map-control-btn:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--antrea-color-text, #e9ecef); }
         .map-control-btn:focus-visible { outline: 2px solid var(--antrea-color-primary, #0079b8); outline-offset: 1px; }
         .map-control-btn:disabled, .map-control-btn[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
+        /* Chromium's user agent stylesheet outlines an SVG element on :focus, so a node body clicked
+         * with the mouse would keep a focus ring. Outline a node body only on :focus-visible, as
+         * the map controls are. */
+        .node-body:focus { outline: none; }
+        .node-body:focus-visible { outline: 2px solid var(--antrea-color-primary, #0079b8); outline-offset: 1px; }
         .map-legend-title {
             display: flex; align-items: center; gap: 4px; padding: 0; cursor: pointer;
             background: none; border: 0; border-radius: 2px;
@@ -1159,13 +1300,31 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         .map-legend-title svg { fill: currentColor; }
         .map-legend-rows { margin-top: 2px; }
         .legend-row { display: flex; align-items: center; gap: 6px; }
-        .edge-details {
-            grid-area: 1 / 1; place-self: start end; margin: 10px 10px 0 0;
+        .edge-details { grid-area: 1 / 1; place-self: start end; margin: 10px 10px 0 0; }
+        .edge-details, .node-card {
             background: var(--antrea-color-bg, #1b2a32);
             border: 1px solid var(--antrea-color-border, #314351);
             border-radius: 4px; padding: 16px; width: min(380px, calc(100% - 20px)); overflow-wrap: anywhere; z-index: 10;
             box-sizing: border-box; max-height: calc(100% - 10px); overflow: auto;
         }
+        .node-card {
+            position: absolute; top: 0;
+            min-width: min(12rem, var(--card-available-width, 100%));
+            max-width: min(22rem, var(--card-available-width, 100%));
+            max-height: 100%; width: max-content; padding: 10px 12px; overflow-wrap: anywhere;
+        }
+        .node-card a { color: var(--antrea-color-primary, #0079b8); }
+        .node-card .edge-details-close { margin-left: 12px; }
+        .node-card-heading { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; margin-bottom: 0.5rem; }
+        .node-card-name { font-weight: normal; }
+        .node-card-section { margin-top: 0.5rem; font-weight: 600; }
+        /* A divider sets off the rows below the heading, and the plugin rows below the map's own. */
+        .node-card-heading + .edge-details-rows, .node-card-plugins {
+            padding-top: 0.5rem; border-top: 1px solid var(--antrea-color-border, #314351);
+        }
+        .node-card-plugins { margin-top: 0.5rem; }
+        /* The divider already spaces a traffic summary that starts the card. */
+        .node-card-heading + .edge-details-rows > .node-card-section:first-child { margin-top: 0; }
         .edge-details-close {
             position: sticky; top: 0; float: right;
             background: none; border: none; color: var(--antrea-color-text-muted, #adbbc4);
@@ -1328,11 +1487,14 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     private _updateEdgeLabels: (() => void) | null = null;
     private _applyMapHighlight: ((highlighted: Set<string>, edges: WorkloadEdge[]) => void) | null = null;
 
+    @state() private _nodeCard: OpenNodeCard | null = null;
+    @query('.node-card') private _cardEl?: HTMLElement;
     @query('#graph-svg') private _svgEl?: SVGSVGElement;
     @query('#graph-tooltip') private _tooltipEl?: HTMLDivElement;
 
     // Plugin extension points — populated by the host from its plugin registry (see
     // `@antrea/ui-plugin-sdk`). Never set by manifest/attribute, so `attribute: false`.
+    @property({ attribute: false }) nodeCardProviders: readonly NodeCardProvider[] = [];
     @property({ attribute: false }) edgeExtraRenderers: EdgeExtraRenderer[] = [];
     @property({ attribute: false }) flowTableColumnsProcessors: FlowTableColumnsProcessor[] = [];
 
@@ -1418,8 +1580,11 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     @state() private _graphRef = buildGraph([]);
     private _pendingResetPositions?: Map<string, { x: number; y: number }>;
 
+    // Window listeners see a retargeted path when an embedding shadow root is closed.
+    private _cardPointerEvents = new WeakSet<PointerEvent>();
     private _handleDocClick = (e: PointerEvent) => {
         const path = e.composedPath();
+        if (this._nodeCard && !this._cardPointerEvents.delete(e)) this._closeNodeCard();
         if (!path.some(el => el instanceof Element && (el as Element).closest?.('.multiselect'))) {
             this._nsOpen = false; this._podOpen = false; this._svcOpen = false;
         }
@@ -1461,6 +1626,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         const clusterWide = value === SCOPE_ALL;
         const observedNs = clusterWide ? '' : value;
         if (clusterWide === this._clusterWide && observedNs === this._observedNs) return;
+        this._closeNodeCard();
         this._clusterWide = clusterWide;
         this._observedNs = observedNs;
         // The open filter menu lists the old scope's names, which the new scope does not offer.
@@ -1493,6 +1659,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
 
     override disconnectedCallback() {
         super.disconnectedCallback();
+        this._closeNodeCard();
         this._unsubscribeScope?.();
         this._scopeHandle?.dispose();
         this._scopeHandle = undefined;
@@ -1515,6 +1682,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
 
     override willUpdate(changed: Map<string, unknown>) {
         super.willUpdate(changed);
+        if (changed.has('viewMode')) this._closeNodeCard();
         // A host may change the query and URL together. Apply both before opening a request,
         // and invalidate permissions before a URL without a scope can choose a default.
         if (changed.has('flowQuery')) this._onFlowQueryChange(changed.get('flowQuery') as FlowQuery | undefined);
@@ -1527,6 +1695,18 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         if (this.viewMode === 'map' && (changed.has('_entries') || changed.has('viewMode') ||
             changed.has('_expandedNamespaces') || changed.has('_clusterWide'))) {
             this._graphRef = buildGraph(this._entries, this._clusterWide, this._expandedNamespaces);
+        }
+        const providersChanged = changed.has('nodeCardProviders');
+        if (this._nodeCard && (changed.has('_graphRef') || providersChanged)) {
+            const old = (changed.get('_graphRef') as GraphData | undefined)?.nodeMap.get(this._nodeCard.id);
+            const node = this._graphRef.nodeMap.get(this._nodeCard.id);
+            if (providersChanged || !node || old?.kind !== node.kind || old.shortName !== node.shortName ||
+                old.namespace !== node.namespace || old.serviceOnly !== node.serviceOnly) {
+                if (this._cardEl?.contains(this.shadowRoot?.activeElement ?? null)) {
+                    (node ? this._nodeCard.anchor : this._svgEl)?.focus({ preventScroll: true });
+                }
+                this._closeNodeCard();
+            }
         }
         if (changed.has('_selectedEdgeKey')) this._connectionPage = 0;
         if (this._selectedEdgeKey && (changed.has('_graphRef') || changed.has('_selectedEdgeKey'))) {
@@ -1580,6 +1760,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             const hovered = this._graphRef.edgeMap.get(this._hoveredEdgeKey);
             if (hovered) this._showEdgeTooltip(hovered);
             else this._hideTooltip();
+        }
+        if (this._nodeCard) {
+            this._positionNodeCard();
+            if (changed.has('_nodeCard')) this._cardEl?.querySelector('button')?.focus({ preventScroll: true });
         }
         if (changed.has('_selectedEdgeKey')) {
             this._dispatchEdgeSelected();
@@ -1941,6 +2125,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._hoveredNode = null;
         this._hoveredEdgeKey = null;
         this._selectedEdgeKey = null;
+        this._closeNodeCard();
         this._hideTooltip();
         this._expandingNamespaces.clear();
         this._expandedNamespaces = new Set();
@@ -2164,6 +2349,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 this._mapTransform = event.transform;
                 container.attr('transform', event.transform);
                 this._mapLayoutSnapshot?.setAttribute('transform', event.transform.toString());
+                this._positionNodeCard();
                 const [minimum, maximum] = zoom.scaleExtent();
                 this._canZoomIn = event.transform.k < maximum - 1e-9;
                 this._canZoomOut = event.transform.k > minimum + 1e-9;
@@ -2330,16 +2516,17 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             });
 
         // Keep the expand arrow and the pin beside the body in the same translated group. This
-        // preserves their tab order and keeps them out of an image-role body, whose children
+        // preserves their tab order and keeps them out of the body, a button whose children
         // assistive technology does not expose.
         const nodeBodies = nodeGroup.selectAll<SVGGElement, D3Node>('g.node-body')
             .data(d => [d]).join(enter => enter.append('g').attr('class', 'node-body'));
         nodeBodies.filter(d => d.kind === 'namespace' || d.kind === 'undisclosedNamespace')
             .on('mouseenter', (event, d) => {
+                if (this._nodeCard) return;
                 const body = d.kind === 'namespace'
                     ? namespaceTrafficTooltip(this._graphRef.nodeMap.get(d.id)!.internal!)
                     : collapsedNamespaceTooltip(d.shortName);
-                this._showNodeTooltip(event, d.shortName, body);
+                this._showNodeTooltip(event, d.shortName, body, NAMESPACE_TOOLTIP_HINT);
             })
             .on('mousemove', event => {
                 if (!this._tooltipEl) return;
@@ -2396,11 +2583,6 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 g.append('text').attr('class', d.kind === 'namespace' ? 'node-detail' : null).text(d.detail)
                     .attr('dy', 15).attr('text-anchor', folded ? 'start' : 'middle').attr('lengthAdjust', 'spacingAndGlyphs')
                     .style('fill', MAP_COLOR_VAR.nodeNamespaceText).attr('font-size', '9px');
-                // Worth a tooltip because it is actionable: it can name the grant that would
-                // disclose this namespace. aria-label rather than an SVG <title> - the hover
-                // handler below draws the visible one in the same panel the edge tooltip uses,
-                // and a <title> would stack the browser's own on top of it.
-                if (d.kind === 'undisclosedNamespace') g.attr('role', 'img').attr('aria-label', collapsedNamespaceTooltip(d.shortName));
                 return;
             }
             // A node that is only ever a destination Service is a pill, where a workload is a
@@ -2424,8 +2606,8 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
 
         nodeGroup.each((d, index, groups) => {
             const group = d3.select(groups[index]);
-            // The arrow is the only expand control. The rest of the folded body drags the node
-            // and shows its traffic tooltip.
+            // The arrow is the only expand control. The rest of the folded body drags the node,
+            // shows its traffic tooltip and opens its card.
             if (d.kind === 'namespace') {
                 group.selectAll<SVGGElement, D3Node>('g.namespace-expand').data([d]).join(enter => {
                     const button = enter.append('g').attr('class', 'namespace-expand')
@@ -2467,6 +2649,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         });
         // After the arrows exist, since they carry the counts for assistive technology.
         syncNamespaceCounts(svg, graph);
+        this._bindNodeActions();
         const togglePin = (id: string) => {
             if (this._pinnedNodes.has(id)) this._pinnedNodes.delete(id);
             else this._pinnedNodes.add(id);
@@ -2536,6 +2719,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             placeLabels(shownLabels(), nodeIndex);
             namespaceBackings.attr('transform', d => `translate(${d.x},${d.y})`);
             nodeGroup.attr('transform', d => `translate(${d.x},${d.y})`);
+            this._positionNodeCard();
             updateHulls();
         };
         this._drawServiceMap = draw;
@@ -2677,10 +2861,12 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
      *
      * Not an SVG <title>, which is what this was first built with: the browser's native tooltip
      * looks nothing like the edge panel a few pixels away, and it takes about a second to appear.
-     * The accessible name it provided comes from aria-label on the node group instead - using
-     * both would pop a native tooltip on top of this one.
+     * Assistive technology gets a description instead, from aria-description: a withheld
+     * Namespace's body carries its tooltip text, and a folded Namespace's expand arrow carries
+     * only its internal connection and denied counts, not the byte count or the hint. A <title>
+     * as well would pop a native tooltip on top of this one.
      */
-    private _showNodeTooltip(event: MouseEvent, heading: string, body: string) {
+    private _showNodeTooltip(event: MouseEvent, heading: string, body: string, hint: string) {
         const tip = this._tooltipEl;
         if (!tip) return;
         // textContent, not innerHTML: a namespace name is server-supplied data, not markup.
@@ -2694,6 +2880,11 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         text.className = 'node-tooltip-body';
         text.style.maxWidth = '260px';
         tip.append(header, text);
+        if (hint) {
+            const instruction = document.createElement('div');
+            instruction.textContent = hint;
+            tip.append(instruction);
+        }
         this._hoveredEdgeKey = null;
         this._positionTooltip(event);
         tip.style.opacity = '1';
@@ -2947,6 +3138,175 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         `;
     }
 
+    private _bindNodeActions() {
+        if (!this._svgEl) return;
+        d3.select(this._svgEl).selectAll<SVGGElement, D3Node>('g.node-body').each((node, index, elements) => {
+            // A folded Namespace's arrow sits beside its body, so a card never takes over expanding.
+            // A withheld Namespace's tooltip names the grant that would disclose it, which its
+            // description carries for assistive technology.
+            let description: string | null = null;
+            if (node.kind === 'undisclosedNamespace') description = collapsedNamespaceTooltip(node.shortName);
+            if (node.kind === 'undisclosed') description = node.detail;
+            d3.select<SVGGElement, D3Node>(elements[index])
+                .attr('role', 'button').attr('tabindex', 0).attr('aria-haspopup', 'dialog').attr('aria-label', nodeName(node))
+                .attr('aria-description', description)
+                // A right-click opens the card. Enter and Space serve keyboard users, and a click with
+                // detail 0, which is what a screen reader sends to activate a button, serves assistive
+                // technology. A real left click, whose detail is 1 or more, is left to the node's
+                // drag. A finger tap is such a click, and iOS and iPadOS Safari send no contextmenu
+                // on long-press, so touch users there cannot open a card.
+                .on('contextmenu.nodeAction keydown.nodeAction click.nodeAction', (event, d) => {
+                    const synthesizedClick = event.type === 'click' && event.detail === 0 && event.button === 0;
+                    if (event.type === 'contextmenu' || synthesizedClick
+                        || (event.type === 'keydown' && isNodeActivation(event))) this._openNodeCard(event, elements[index], d);
+                });
+        });
+    }
+
+    private _openNodeCard(event: Event, anchor: SVGGElement, node: D3Node) {
+        this._closeNodeCard();
+        event.preventDefault();
+        event.stopPropagation();
+        const request = new AbortController();
+        const selection = Object.freeze(nodeToSelection(node));
+        const reportSessionExpired = () => {
+            if (!request.signal.aborted) this.dispatchSessionExpired();
+        };
+        const slots = loadNodeCardItems(this.nodeCardProviders, selection, request.signal, reportSessionExpired, () => this.requestUpdate());
+        this._hideTooltip();
+        this._selectedEdgeKey = null;
+        const clipping = clippingAncestors(this._roHost);
+        this._panNodeIntoView(anchor, node, clipping);
+        this._nodeCard = {
+            anchor, id: node.id, label: nodeName(node), heading: node.shortName, kind: nodeKindLabel(selection), slots, request, clipping,
+        };
+        // A scrolling ancestor can clip the anchor while it is still inside the viewport.
+        const visibility = new IntersectionObserver(entries => {
+            if (!request.signal.aborted && !entries[entries.length - 1].isIntersecting) this._closeNodeCard();
+        });
+        visibility.observe(anchor);
+        const options = { passive: true, signal: request.signal };
+        const resize = new ResizeObserver(this._positionNodeCard);
+        for (const { element } of clipping) {
+            resize.observe(element);
+            // Scroll events inside a shadow root do not reach the window.
+            element.addEventListener('scroll', this._positionNodeCard, options);
+        }
+        request.signal.addEventListener('abort', () => { visibility.disconnect(); resize.disconnect(); }, { once: true });
+        window.addEventListener('scroll', this._positionNodeCard, options);
+        window.addEventListener('resize', this._positionNodeCard, options);
+        window.addEventListener('keydown', this._onNodeCardKey, options);
+    }
+
+    /** On activation, center a hidden node in the visible part of the map at the current zoom. */
+    private _panNodeIntoView(anchor: SVGGElement, node: D3Node, clipping: OpenNodeCard['clipping']) {
+        if (!this._svgEl || !this._mapZoom || node.x === undefined || node.y === undefined) return;
+        const { left, top, right, bottom } = visibleMapBounds(this._svgEl.getBoundingClientRect(), clipping);
+        if (right <= left || bottom <= top) return;
+        const body = anchor.getBoundingClientRect();
+        if (body.right >= left && body.left <= right && body.bottom >= top && body.top <= bottom) return;
+        const center = d3.pointer({ clientX: (left + right) / 2, clientY: (top + bottom) / 2 }, this._svgEl);
+        d3.select(this._svgEl).call(this._mapZoom.translateTo, node.x, node.y, center);
+    }
+
+    private _onNodeCardKey = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') this._closeNodeCard(this._cardEl?.contains(this.shadowRoot?.activeElement ?? null));
+    };
+
+    private _closeNodeCard(restoreFocus = false) {
+        if (!this._nodeCard) return;
+        const { request, anchor } = this._nodeCard;
+        this._nodeCard = null;
+        request.abort();
+        if (restoreFocus && anchor.isConnected) anchor.focus({ preventScroll: true });
+    }
+
+    private _positionNodeCard = () => {
+        if (!this._nodeCard) return;
+        const card = this._cardEl;
+        const container = card?.parentElement;
+        if (!card || !container) return;
+        const map = container.getBoundingClientRect();
+        const node = this._nodeCard.anchor.getBoundingClientRect();
+        const { left, top, right, bottom } = visibleMapBounds(map, this._nodeCard.clipping);
+        if (right < left || bottom < top || node.right < left || node.left > right || node.bottom < top || node.top > bottom) {
+            this._closeNodeCard();
+            return;
+        }
+        const scaleX = axisScale(map.width, container.offsetWidth);
+        const scaleY = axisScale(map.height, container.offsetHeight);
+        card.style.setProperty('--card-available-width', `${(right - left) / scaleX}px`);
+        card.style.maxHeight = `${(bottom - top) / scaleY}px`;
+        const width = card.offsetWidth * scaleX;
+        const height = card.offsetHeight * scaleY;
+        const gap = 8 * scaleX;
+        const nextToNode = node.right + gap + width <= right ? node.right + gap : node.left - width - gap;
+        const x = Math.max(left, Math.min(nextToNode, right - width));
+        const y = Math.max(top, Math.min(node.top, bottom - height));
+        card.style.left = `${(x - map.left) / scaleX - container.clientLeft}px`;
+        card.style.top = `${(y - map.top) / scaleY - container.clientTop}px`;
+    };
+
+    /** The rows the map itself puts on a node's card, from the graph it already holds. They
+     * re-render with the graph, so they follow live traffic while the card is open. */
+    private _renderNodeCardDetails(node: WorkloadNode) {
+        const row = (label: string, value: string) => html`<div><strong>${label}:</strong> ${value}</div>`;
+        let about: TemplateResult | typeof nothing = nothing;
+        switch (node.kind) {
+            case 'namespace':
+                about = html`<div>${namespaceTrafficTooltip(node.internal!)}</div>`;
+                break;
+            case 'undisclosedNamespace':
+                about = html`<div>${collapsedNamespaceTooltip(node.shortName)}</div>`;
+                break;
+            case 'external':
+                about = html`<div>Addresses outside the cluster, which have no Kubernetes identity to show.</div>`;
+                break;
+            case 'undisclosed':
+                about = html`<div>Endpoints in the cluster that you are not authorized to identify.</div>`;
+                break;
+        }
+        const { incoming, outgoing, sources, destinations, denied, sent, received, incomingPorts } = nodeTraffic(this._graphRef, node.id);
+        const ports = formatProtoPorts(incomingPorts);
+        const total = incoming + outgoing;
+        return html`
+            ${about}
+            <div class="node-card-section">All traffic with other nodes</div>
+            ${total === 0 ? html`<div>None.</div>` : html`
+                ${incoming ? row('Incoming', `${countOf(incoming, 'connection')} from ${countOf(sources.size, 'peer')}`) : nothing}
+                ${outgoing ? row('Outgoing', `${countOf(outgoing, 'connection')} to ${countOf(destinations.size, 'peer')}`) : nothing}
+                ${row('Denied', `${denied} of ${countOf(total, 'connection')}`)}
+                ${row('Bytes', `${formatBytes(sent)} sent · ${formatBytes(received)} received`)}
+                ${ports && node.kind !== 'namespace' ? row('Incoming ports', ports) : nothing}`}`;
+    }
+
+    private _renderNodeCard() {
+        const card = this._nodeCard;
+        const node = card && this._graphRef.nodeMap.get(card.id);
+        if (!card || !node) return nothing;
+        const pending = card.slots.includes(undefined);
+        return html`<div class="node-card" role="dialog" aria-label=${`Details for ${card.label}`}
+            @pointerdown=${(event: PointerEvent) => this._cardPointerEvents.add(event)}>
+            <button type="button" class="edge-details-close" aria-label="Close node details"
+                @keydown=${(event: KeyboardEvent) => {
+                    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+                }}
+                @click=${() => this._closeNodeCard(true)}>✕</button>
+            <div class="node-card-heading">
+                ${card.kind ? html`<div class="node-card-kind">${card.kind}</div>` : nothing}
+                <div class="node-card-name">${card.heading}</div>
+            </div>
+            <div class="edge-details-rows">${this._renderNodeCardDetails(node)}</div>
+            ${pending || card.slots.some(items => items?.length) ? html`
+                <div class="edge-details-rows node-card-plugins">
+                    ${card.slots.map(items => items?.map(item => item.kind === 'link'
+                        ? html`<a href=${item.href}>${item.label}</a>`
+                        : html`<div><strong>${item.label}:</strong> ${item.value}</div>`))}
+                    ${pending ? html`<span role="status">Loading…</span>` : nothing}
+                </div>` : nothing}
+        </div>`;
+    }
+
     private _renderEdgeExtra(edge: WorkloadEdge) {
         if (this.edgeExtraRenderers.length === 0) return nothing;
         const selection = edgeToSelection(edge, this._graphRef);
@@ -2991,6 +3351,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
 
     private async _openEdgeDetails(key: string) {
         if (!this._graphRef.edgeMap.has(key)) return;
+        this._closeNodeCard();
         this._selectedEdgeKey = key;
         this._hideTooltip();
         await this.updateComplete;
@@ -3112,6 +3473,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                         <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><rect x="9" y="9" width="6" height="6"/>`)}
                 </div>
                 ${this._renderEdgeDetails()}
+                ${this._renderNodeCard()}
             </div>
         `;
     }

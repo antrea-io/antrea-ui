@@ -15,7 +15,7 @@
  */
 
 // Permission gating for plugins, shared by every host: the `requires` a plugin can put on a
-// route, sidebar entry or Overview tab, and the access API a host exposes to plugin code as
+// route, sidebar entry, Overview tab or node card provider, and the access API a host exposes to plugin code as
 // window.__antreaPluginHost.access. @antrea/ui-plugin-sdk re-exports the types; hosts use the
 // functions. See docs/plugins.md ("Permission gating").
 
@@ -137,6 +137,17 @@ export function meetsAccessRequirements(
         if (summary === null) return true;
         return meetsRequirement(summary, requirement);
     });
+}
+
+/**
+ * Whether a plugin item gated by `access` should be shown for the current access summary. Gated items
+ * stay hidden until the summary has loaded, so an admin-only tab never flashes for other users.
+ */
+export function allowsPluginItem(
+    { summary, loaded }: { summary: AccessSummary | null; loaded: boolean },
+    access: readonly PluginAccessRequirement[] | undefined,
+): boolean {
+    return !access?.length || (loaded && meetsAccessRequirements(summary, access));
 }
 
 /** Whether any requirement marks its item as a Namespace-aware page, regardless of clusterAdmin.

@@ -18,6 +18,7 @@ import './antrea-flow-visibility-page';
 import * as d3 from 'd3';
 import { FlowStore } from '../lib/flow-store';
 import type { FlowEntry } from '../lib/flow-store';
+import { createNodeCardRegistry, type NodeCardItem, type NodeCardProvider } from '../lib/node-card';
 import type { PositionedNode } from '../lib/service-map-layout';
 import { SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT } from '../lib/namespace-scope';
 import type { ScopeChangeDetail, ScopeChosenDetail } from '../lib/namespace-scope';
@@ -231,7 +232,7 @@ function accessSummaryResponse(f: FlowAccessFixture): Response {
 // describe the stream.
 async function mount(
     fetchImpl: (url: string, init?: RequestInit) => Promise<Response>,
-    opts: { search?: string; flowAccess?: () => FlowAccessFixture; flowQuery?: FlowQuery } = {},
+    opts: { search?: string; flowAccess?: () => FlowAccessFixture; flowQuery?: FlowQuery; parent?: ShadowRoot } = {},
 ): Promise<AntreaFlowVisibilityPage> {
     // A page that mounts twice in one test must not be answered from the first one's summaries.
     resetAccessSummary();
@@ -259,7 +260,7 @@ async function mount(
     }));
     el = document.createElement('antrea-flow-visibility-page') as AntreaFlowVisibilityPage;
     el.flowQuery = opts.flowQuery;
-    document.body.appendChild(el);
+    (opts.parent ?? document.body).appendChild(el);
     await el.updateComplete;
     // The namespace list has to resolve before any stream can open (see onSessionReady), so let
     // that fetch and the render it triggers land before returning.
@@ -1536,20 +1537,653 @@ describe('AntreaFlowVisibilityPage — viewMode', () => {
     });
 });
 
-describe('AntreaFlowVisibilityPage — service map zoom controls', () => {
-    async function mountMap(flows: Flow[]): Promise<AntreaFlowVisibilityPage> {
-        const page = await mount(async () => sseResponse(flows.length ? [flowEventChunk(flows)] : []));
-        await page.updateComplete;
-        await vi.advanceTimersByTimeAsync(0);
-        await vi.advanceTimersByTimeAsync(1000);
-        page.viewMode = 'map';
-        await page.updateComplete;
-        const simulation = (page as unknown as { _simulation: d3.Simulation<PositionedNode, undefined> })._simulation;
-        simulation.stop().tick(300);
-        simulation.on('end')!.call(simulation);
-        await page.updateComplete;
-        return page;
+async function mountMap(flows: Flow[], search?: string, parent?: ShadowRoot): Promise<AntreaFlowVisibilityPage> {
+    const page = await mount(async () => sseResponse(flows.length ? [flowEventChunk(flows)] : []), { search, parent });
+    await page.updateComplete;
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    page.viewMode = 'map';
+    await page.updateComplete;
+    const simulation = (page as unknown as { _simulation: d3.Simulation<PositionedNode, undefined> })._simulation;
+    simulation.stop().tick(300);
+    simulation.on('end')!.call(simulation);
+    await page.updateComplete;
+    return page;
+}
+
+describe('Service Map plugin node cards', () => {
+    class VisibilityObserver {
+        constructor(readonly notify: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe = vi.fn();
+        disconnect = vi.fn();
     }
+    const observers: VisibilityObserver[] = [];
+    beforeEach(() => {
+        observers.length = 0;
+        vi.stubGlobal('IntersectionObserver', class extends VisibilityObserver {
+            constructor(notify: VisibilityObserver['notify']) { super(notify); observers.push(this); }
+        });
+    });
+
+    // A right-click is what opens a card; it returns whether the page took the event.
+    function open(node: Element) {
+        const event = new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true });
+        node.dispatchEvent(event);
+        return event.defaultPrevented;
+    }
+
+    function click(node: Element) {
+        const event = new MouseEvent('click', { button: 0, detail: 1, bubbles: true, cancelable: true });
+        node.dispatchEvent(event);
+        return event.defaultPrevented;
+    }
+
+    // The traffic summary is the map's own; the plugin rows sit in a section of their own after it.
+    const mapRows = (root: ShadowRoot) => root.querySelector('.node-card .edge-details-rows')!.textContent;
+    const pluginRows = (root: ShadowRoot) => root.querySelector('.node-card-plugins');
+
+    test('keeps the card open with the map rows when every provider returns nothing synchronously', async () => {
+        const page = await mountMap([makeFlow({})]);
+        const root = page.shadowRoot!;
+        page.nodeCardProviders = [
+            { id: 'empty', getItems: () => [] },
+            { id: 'bad-link', getItems: () => [{ kind: 'link', label: 'Bad', href: 'data:,test' }] },
+        ];
+        await page.updateComplete;
+        expect(open(root.querySelector('g.node-body[aria-label="default/client"]')!)).toBe(true);
+        await page.updateComplete;
+        expect(mapRows(root)).toContain('All traffic with other nodes');
+        expect(pluginRows(root)).toBeNull();
+        expect(root.querySelector('.node-card [role="status"]')).toBeNull();
+    });
+
+    test('shows "Loading…" until the last pending provider settles, and stays open when they return nothing', async () => {
+        const page = await mountMap([makeFlow({})]);
+        const root = page.shadowRoot!;
+        const finish: ((items: NodeCardItem[]) => void)[] = [];
+        const pending = () => new Promise<NodeCardItem[]>(resolve => { finish.push(resolve); });
+        page.nodeCardProviders = [{ id: 'first', getItems: pending }, { id: 'second', getItems: pending }];
+        await page.updateComplete;
+        open(root.querySelector('g.node-body[aria-label="default/client"]')!);
+        await page.updateComplete;
+        expect(mapRows(root)).toContain('All traffic with other nodes');
+        expect(root.querySelector('.node-card [role="status"]')!.textContent).toBe('Loading…');
+        finish[0]([]);
+        await vi.advanceTimersByTimeAsync(0);
+        await page.updateComplete;
+        expect(root.querySelector('.node-card [role="status"]')!.textContent).toBe('Loading…');
+        finish[1]([]);
+        await vi.advanceTimersByTimeAsync(0);
+        await page.updateComplete;
+        expect(root.querySelector('.node-card [role="status"]')).toBeNull();
+        expect(pluginRows(root)).toBeNull();
+        expect(mapRows(root)).toContain('All traffic with other nodes');
+    });
+
+    test('only the current card can report an expired session to the host', async () => {
+        const page = await mountMap([makeFlow({})]);
+        const expired = vi.fn();
+        page.addEventListener('antrea-session-expired', expired);
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => []);
+        page.nodeCardProviders = [{ id: 'pods', getItems }];
+        await page.updateComplete;
+        const [first, second] = page.shadowRoot!.querySelectorAll('g.node-body');
+        open(first);
+        open(second);
+        const [[, , reportFirst], [, , reportSecond]] = getItems.mock.calls;
+        reportFirst();
+        expect(expired).not.toHaveBeenCalled();
+        reportSecond();
+        expect(expired).toHaveBeenCalledTimes(1);
+        expect(expired.mock.calls[0][0]).toMatchObject({ bubbles: true, composed: true });
+    });
+
+    test('skips a malformed link and still renders the other rows', async () => {
+        const page = await mountMap([makeFlow({})]);
+        const root = page.shadowRoot!;
+        page.nodeCardProviders = [{ id: 'mixed', getItems: () => [
+            { kind: 'link', label: 'Invalid', href: 'https://[' },
+            { kind: 'value', label: 'Pods', value: '3' },
+            { kind: 'link', label: 'Valid', href: '/plugin/example' },
+        ] }];
+        await page.updateComplete;
+        expect(open(root.querySelector('g.node-body')!)).toBe(true);
+        await page.updateComplete;
+        const card = root.querySelector('.node-card')!;
+        expect(card.textContent).toContain('Pods: 3');
+        expect(card.querySelectorAll('a')).toHaveLength(1);
+        expect(card.querySelector('a')!.pathname).toBe('/plugin/example');
+    });
+
+    test.each(['Enter', ' '])('activates once with %j and ignores other gestures', async key => {
+        const page = await mountMap([makeFlow({})]);
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => [{ kind: 'value', label: 'Pods', value: '2' }]);
+        page.nodeCardProviders = [{ id: 'pods', getItems }];
+        await page.updateComplete;
+        const node = page.shadowRoot!.querySelector('g.node-body')!;
+        for (const event of [
+            new MouseEvent('click', { button: 0, detail: 1, cancelable: true }),
+            new MouseEvent('click', { ctrlKey: true, detail: 1, cancelable: true }),
+        ]) expect(node.dispatchEvent(event)).toBe(true);
+        expect(node.dispatchEvent(new KeyboardEvent('keydown', { key, repeat: true, cancelable: true }))).toBe(false);
+        expect(getItems).not.toHaveBeenCalled();
+        expect(node.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true }))).toBe(false);
+        expect(getItems).toHaveBeenCalledTimes(1);
+        await page.updateComplete;
+        expect(page.shadowRoot!.querySelector('.node-card')!.textContent).toContain('Pods: 2');
+        expect(page.shadowRoot!.querySelector('.node-card-name')!.textContent).toBe('client');
+        expect(page.shadowRoot!.querySelector('.node-card-kind')!.textContent).toBe('Workload');
+        const close = page.shadowRoot!.querySelector('.node-card button')!;
+        expect(page.shadowRoot!.activeElement).toBe(close);
+        expect(close.dispatchEvent(new KeyboardEvent('keydown', { key, repeat: true, cancelable: true }))).toBe(false);
+        expect(close.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true }))).toBe(true);
+    });
+
+    test('a click with detail 0 opens the card and suppresses the default action', async () => {
+        const page = await mountMap([makeFlow({})]);
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => [{ kind: 'value', label: 'Pods', value: '2' }]);
+        page.nodeCardProviders = [{ id: 'pods', getItems }];
+        await page.updateComplete;
+        const node = page.shadowRoot!.querySelector('g.node-body')!;
+        // Assistive technology activates a button with a click that has no click count.
+        expect(node.dispatchEvent(new MouseEvent('click', { button: 0, detail: 0, bubbles: true, cancelable: true }))).toBe(false);
+        await page.updateComplete;
+        expect(page.shadowRoot!.querySelector('.node-card')!.textContent).toContain('Pods: 2');
+    });
+
+    test('disambiguates namespaced nodes and their dialogs', async () => {
+        const page = await mountMap([makeFlow({ srcNs: 'dev', srcPod: 'api', dstNs: 'prod', dstPod: 'api' })]);
+        page.nodeCardProviders = [{ id: 'count', getItems: () => [{ kind: 'value', label: 'Pods', value: '1' }] }];
+        await page.updateComplete;
+        for (const name of ['dev/api', 'prod/api']) {
+            const node = page.shadowRoot!.querySelector(`g.node-body[aria-label="${name}"]`)!;
+            expect(open(node)).toBe(true);
+            await page.updateComplete;
+            expect(page.shadowRoot!.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe(`Details for ${name}`);
+        }
+    });
+
+    test.each(['click', 'Enter', ' '])('folded Namespace details, expansion (%s) and the edge pin use separate targets', async gesture => {
+        const page = await mountMap([makeFlow({ srcNs: 'dev', dstNs: 'prod' })], '/?namespace=_all');
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => [{ kind: 'value', label: 'Pods', value: '2' }]);
+        page.nodeCardProviders = [{ id: 'pods', getItems }];
+        await page.updateComplete;
+        const root = page.shadowRoot!;
+        const node = root.querySelector('.node-body[aria-label="namespace dev"]')!;
+        const expand = root.querySelector('[aria-label="Expand namespace dev"]')!;
+        const pin = root.querySelector('[aria-label="Keep edges highlighted for namespace dev"]')!;
+        click(pin);
+        expect(pin.getAttribute('aria-pressed')).toBe('true');
+        expect(getItems).not.toHaveBeenCalled();
+        expect(open(node)).toBe(true);
+        await page.updateComplete;
+        expect(root.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Details for namespace dev');
+        expect(getItems.mock.calls[0][0]).toEqual({ kind: 'namespace', namespace: 'dev' });
+        if (gesture === 'click') click(expand);
+        else expand.dispatchEvent(new KeyboardEvent('keydown', { key: gesture, cancelable: true, bubbles: true }));
+        await page.updateComplete;
+        expect(getItems).toHaveBeenCalledTimes(1);
+        expect(getItems.mock.calls[0][1].aborted).toBe(true);
+        expect(root.querySelector('.node-body[aria-label="namespace dev"]')).toBeNull();
+        expect(root.querySelector('.namespace-header text')!.textContent).toContain('dev');
+    });
+
+    test('aborts on invalid URL scope and dismisses a clipped anchor without closing a newer card', async () => {
+        const page = await mountMap([makeFlow({})]);
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => new Promise(() => {}));
+        page.nodeCardProviders = [{ id: 'pending', getItems }];
+        await page.updateComplete;
+        const [first, second] = page.shadowRoot!.querySelectorAll('g.node-body');
+        open(first);
+        expect(observers[0].observe).toHaveBeenCalledWith(first);
+        open(second);
+        observers[0].notify([{ isIntersecting: false }]);
+        expect(getItems.mock.calls[1][1].aborted).toBe(false);
+        observers[1].notify([{ isIntersecting: false }]);
+        expect(getItems.mock.calls[1][1].aborted).toBe(true);
+        open(first);
+        await page.updateComplete;
+        page.locationSearch = '?namespace=INVALID!';
+        await page.updateComplete;
+        expect(page.shadowRoot!.querySelector('.map-container')).toBeNull();
+        expect(getItems.mock.calls[2][1].aborted).toBe(true);
+        expect(observers.every(observer => observer.disconnect.mock.calls.length === 1)).toBe(true);
+    });
+
+    test('retains stable provider order, focus and requests across traffic updates', async () => {
+        const page = await mountMap([makeFlow({})]);
+        const root = page.shadowRoot!;
+        let complete!: (items: NodeCardItem[]) => void;
+        const pending = vi.fn(() => new Promise<NodeCardItem[]>(resolve => { complete = resolve; }));
+        const failure = vi.spyOn(console, 'error').mockImplementation(() => {});
+        page.nodeCardProviders = [
+            { id: 'first', getItems: pending },
+            { id: 'failure', getItems: () => Promise.reject(new Error('offline')) },
+            { id: 'last', getItems: () => [{ kind: 'link', label: 'Last', href: '/last' }] },
+        ];
+        await page.updateComplete;
+        expect(pending).not.toHaveBeenCalled();
+        const node = root.querySelector<SVGGElement>('g.node-body')!;
+        const edgeChanged = vi.fn();
+        page.addEventListener('antrea-edge-selected', edgeChanged);
+        root.querySelector('.edges path')!.dispatchEvent(new MouseEvent('click'));
+        await page.updateComplete;
+        expect(open(node)).toBe(true);
+        await page.updateComplete;
+        expect(edgeChanged.mock.lastCall?.[0].detail).toBeNull();
+        expect(root.activeElement).toBe(root.querySelector('.node-card button'));
+        const link = root.querySelector<HTMLAnchorElement>('.node-card a')!;
+        link.focus();
+        const state = page as unknown as { _entries: FlowEntry[] };
+        state._entries = [...state._entries];
+        complete([{ kind: 'value', label: 'First', value: '0' }]);
+        await vi.advanceTimersByTimeAsync(0);
+        await page.updateComplete;
+        expect(root.querySelector('.node-card')!.textContent).toMatch(/First: 0\s*Last/);
+        expect(root.activeElement).toBe(link);
+        expect(pending).toHaveBeenCalledTimes(1);
+        expect(failure).toHaveBeenCalled();
+        failure.mockRestore();
+        link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+        await page.updateComplete;
+        expect(root.querySelector('.node-card')).toBeNull();
+        expect(root.activeElement).toBe(node);
+    });
+
+    test('flips beside the node at the map boundary and closes on outside interaction', async () => {
+        const page = await mountMap([makeFlow({})]);
+        page.nodeCardProviders = [{ id: 'link',
+            getItems: () => [{ kind: 'link', label: 'Open', href: '/plugin/example' }] }];
+        await page.updateComplete;
+        const root = page.shadowRoot!;
+        const node = root.querySelector<SVGGElement>('g.node-body')!;
+        const map = root.querySelector<HTMLElement>('.map-container')!;
+        vi.spyOn(map, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 500, 300));
+        const bounds = vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 50, 40, 20));
+        node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+        await page.updateComplete;
+        const card = root.querySelector<HTMLElement>('.node-card')!;
+        vi.spyOn(card, 'offsetWidth', 'get').mockReturnValue(140);
+        vi.spyOn(card, 'offsetHeight', 'get').mockReturnValue(60);
+        window.dispatchEvent(new Event('resize'));
+        expect([card.style.left, card.style.top]).toEqual(['68px', '30px']);
+        bounds.mockReturnValue(new DOMRect(450, 300, 40, 20));
+        window.dispatchEvent(new Event('scroll'));
+        expect([card.style.left, card.style.top]).toEqual(['292px', '240px']);
+        card.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
+        await page.updateComplete;
+        expect(root.querySelector('.node-card')).toBe(card);
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        await page.updateComplete;
+        expect(root.querySelector('.node-card')).toBeNull();
+    });
+
+    test('keeps links usable inside a closed shadow root and dismisses on a sibling click', async () => {
+        const host = document.body.appendChild(document.createElement('div'));
+        const parent = host.attachShadow({ mode: 'closed' });
+        const outside = parent.appendChild(document.createElement('button'));
+        const page = await mountMap([makeFlow({})], undefined, parent);
+        page.nodeCardProviders = [{ id: 'link',
+            getItems: () => [{ kind: 'link', label: 'Open', href: '/plugin/example' }] }];
+        await page.updateComplete;
+        const root = page.shadowRoot!;
+        open(root.querySelector('g.node-body')!);
+        await page.updateComplete;
+        const link = root.querySelector<HTMLAnchorElement>('.node-card a')!;
+        link.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
+        await page.updateComplete;
+        expect(link.isConnected).toBe(true);
+        outside.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
+        await page.updateComplete;
+        expect(root.querySelector('.node-card')).toBeNull();
+        host.remove();
+    });
+
+    test('keeps a pending card across repeated reads of the same access snapshot', async () => {
+        const page = await mountMap([makeFlow({})]);
+        const registry = createNodeCardRegistry();
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => new Promise(() => {}));
+        const state = { loaded: true, summary: null };
+        registry.visible(state);
+        registry.register({ id: 'pending', getItems });
+        page.nodeCardProviders = registry.visible(state);
+        await page.updateComplete;
+        open(page.shadowRoot!.querySelector('g.node-body')!);
+        await page.updateComplete;
+        page.nodeCardProviders = registry.visible({ ...state });
+        await page.updateComplete;
+        expect(getItems).toHaveBeenCalledTimes(1);
+        const signal = getItems.mock.calls[0][1];
+        expect(signal.aborted).toBe(false);
+        expect(page.shadowRoot!.querySelector('[role="dialog"]')).not.toBeNull();
+        page.nodeCardProviders = registry.visible({ ...state, loaded: false });
+        await page.updateComplete;
+        expect(signal.aborted).toBe(true);
+        expect(page.shadowRoot!.querySelector('[role="dialog"]')).toBeNull();
+    });
+
+    test.each([1, 2])('fits the card inside nested clipping panes at scale %i', async scale => {
+        const rect = (x: number, y: number, width: number, height: number) =>
+            new DOMRect(x * scale, y * scale, width * scale, height * scale);
+        const page = await mountMap([makeFlow({})]);
+        page.nodeCardProviders = [{ id: 'link',
+            getItems: () => [{ kind: 'link', label: 'Open', href: '/plugin/example' }] }];
+        await page.updateComplete;
+        const root = page.shadowRoot!;
+        const map = root.querySelector<HTMLElement>('.map-container')!;
+        const node = root.querySelector<SVGGElement>('g.node-body')!;
+        const outer = document.createElement('div');
+        outer.style.overflowX = 'clip';
+        map.before(outer);
+        outer.append(map);
+        const inner = document.createElement('div');
+        inner.style.overflowY = 'auto';
+        inner.append(document.createElement('slot'));
+        outer.attachShadow({ mode: 'open' }).append(inner);
+        vi.spyOn(map, 'offsetWidth', 'get').mockReturnValue(500);
+        vi.spyOn(map, 'offsetHeight', 'get').mockReturnValue(300);
+        vi.spyOn(outer, 'offsetWidth', 'get').mockReturnValue(150);
+        vi.spyOn(inner, 'offsetHeight', 'get').mockReturnValue(100);
+        vi.spyOn(map, 'getBoundingClientRect').mockReturnValue(rect(10, 20, 500, 300));
+        vi.spyOn(outer, 'getBoundingClientRect').mockReturnValue(rect(60, 20, 150, 300));
+        vi.spyOn(outer, 'clientWidth', 'get').mockReturnValue(150);
+        vi.spyOn(inner, 'getBoundingClientRect').mockReturnValue(rect(10, 90, 500, 100));
+        vi.spyOn(inner, 'clientHeight', 'get').mockReturnValue(100);
+        const bounds = vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(rect(180, 170, 20, 20));
+        open(node);
+        await page.updateComplete;
+        const card = root.querySelector<HTMLElement>('.node-card')!;
+        vi.spyOn(card, 'offsetWidth', 'get').mockReturnValue(140);
+        vi.spyOn(card, 'offsetHeight', 'get').mockReturnValue(60);
+        inner.dispatchEvent(new Event('scroll'));
+        expect(card.style.getPropertyValue('--card-available-width')).toBe('150px');
+        expect(card.style.maxHeight).toBe('100px');
+        expect([card.style.left, card.style.top]).toEqual(['50px', '110px']);
+        bounds.mockReturnValue(rect(180, 95, 20, 20));
+        inner.dispatchEvent(new Event('scroll'));
+        expect(card.style.top).toBe('75px');
+        bounds.mockReturnValue(rect(180, 60, 20, 20));
+        inner.dispatchEvent(new Event('scroll'));
+        await page.updateComplete;
+        expect(root.querySelector('.node-card')).toBeNull();
+    });
+
+    test('ignores late replies after switching node, losing access or disconnecting', async () => {
+        const page = await mountMap([makeFlow({})]);
+        const requests: { signal: AbortSignal; finish: (items: NodeCardItem[]) => void }[] = [];
+        const provider: NodeCardProvider = { id: 'async',
+            getItems: (_node, signal) => new Promise(finish => { requests.push({ signal, finish }); }),
+        };
+        page.nodeCardProviders = [provider];
+        await page.updateComplete;
+        const root = page.shadowRoot!;
+        const [a, b] = root.querySelectorAll('g.node-body');
+        open(a);
+        await page.updateComplete;
+        expect(root.querySelector('[role="status"]')?.textContent).toBe('Loading…');
+        open(b);
+        expect(requests[0].signal.aborted).toBe(true);
+        requests[0].finish([{ kind: 'value', label: 'Stale', value: '1' }]);
+        requests[1].finish([]);
+        await vi.advanceTimersByTimeAsync(0);
+        await page.updateComplete;
+        expect(root.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe(`Details for ${b.getAttribute('aria-label')}`);
+        expect(root.querySelector('.node-card')!.textContent).not.toContain('Stale');
+        open(a);
+        page.nodeCardProviders = [];
+        await page.updateComplete;
+        expect(requests[2].signal.aborted).toBe(true);
+        expect(open(a)).toBe(true);
+        expect(requests).toHaveLength(3);
+        page.nodeCardProviders = [provider];
+        await page.updateComplete;
+        open(b);
+        page.remove();
+        expect(requests[3].signal.aborted).toBe(true);
+    });
+
+    test('passes only disclosed node identities and dismisses a card when its node disappears', async () => {
+        const page = await mountMap(everyKind.namespaced.flows());
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => [{ kind: 'value', label: 'Row', value: '1' }]);
+        page.nodeCardProviders = [{ id: 'test', getItems }];
+        await page.updateComplete;
+        for (const node of page.shadowRoot!.querySelectorAll('g.node-body')) open(node);
+        expect(getItems.mock.calls.map(([node]) => node)).toEqual(expect.arrayContaining([
+            { kind: 'workload', label: 'client', namespace: 'default' },
+            { kind: 'service', name: 'web', namespace: 'shop' },
+            { kind: 'undisclosedNamespace', namespace: 'hidden' }, { kind: 'undisclosed' }, { kind: 'external' },
+        ]));
+        const signal = getItems.mock.lastCall![1];
+        (page as unknown as { _entries: FlowEntry[] })._entries = [];
+        await page.updateComplete;
+        await page.updateComplete;
+        expect(signal.aborted).toBe(true);
+        expect(page.shadowRoot!.querySelector('.node-card')).toBeNull();
+    });
+
+    test.each([
+        ['node', '.node-card button', '#graph-svg'],
+        ['node', '.node-card a', '#graph-svg'],
+        ['node', '.map-legend-title', '.map-legend-title'],
+        ['provider', '.node-card button', 'g.node-body'],
+        ['provider', '.node-card a', 'g.node-body'],
+        ['provider', '.map-legend-title', '.map-legend-title'],
+        ['both', '.node-card a', '#graph-svg'],
+    ])('preserves focus after a card update (%s) with focus on %s', async (change, before, after) => {
+        const page = await mountMap([makeFlow({})]);
+        page.nodeCardProviders = [{ id: 'link', getItems: () => [{ kind: 'link', label: 'Open', href: '/plugin/example' }] }];
+        await page.updateComplete;
+        const root = page.shadowRoot!;
+        open(root.querySelector('g.node-body')!);
+        await page.updateComplete;
+        const focused = root.querySelector<HTMLElement>(before)!;
+        focused.focus();
+        expect(root.activeElement).toBe(focused);
+        if (change !== 'node') page.nodeCardProviders = [];
+        if (change !== 'provider') (page as unknown as { _entries: FlowEntry[] })._entries = [];
+        await page.updateComplete;
+        expect(root.querySelector('.node-card')).toBeNull();
+        expect(root.activeElement).toBe(root.querySelector(after));
+    });
+
+    // Every kind of node the map draws: identified ends in a Namespace scope, and folded
+    // Namespaces cluster-wide. Each lists the accessible names of the nodes it draws.
+    const everyKind = {
+        namespaced: {
+            search: undefined,
+            flows: () => [
+                makeFlow({ destService: 'shop/web:http' }),
+                makeFlow({ dstNs: 'hidden', dstDisclosure: EndpointDisclosure.Flow, dstIP: '10.2.0.1' }),
+                makeFlow({ dstNs: '', dstDisclosure: EndpointDisclosure.Flow, dstIP: '10.2.0.2' }),
+                makeFlow({ flowType: FlowType.ToExternal, dstIP: '10.2.0.3' }),
+                // No Pod name and no Namespace: a workload named by its address.
+                makeFlow({ srcNs: '', srcPod: '', srcIP: '192.168.0.5' }),
+            ],
+            names: ['default/client', 'shop/web', 'undisclosed workloads in namespace hidden',
+                'undisclosed peer (default/client)', 'External', '192.168.0.5', 'default/server'],
+        },
+        clusterWide: {
+            search: '/?namespace=_all',
+            flows: () => [
+                makeFlow({ srcNs: 'dev', dstNs: 'prod' }),
+                makeFlow({ srcNs: 'dev', dstNs: 'dev', srcIP: '10.0.0.7' }),
+                makeFlow({ srcNs: 'dev', dstNs: 'hidden', dstDisclosure: EndpointDisclosure.Flow, dstIP: '10.2.0.1' }),
+                makeFlow({ srcNs: 'dev', flowType: FlowType.ToExternal, dstIP: '10.2.0.3' }),
+            ],
+            names: ['namespace dev', 'namespace prod', 'undisclosed workloads in namespace hidden', 'External'],
+        },
+    };
+
+    test.each([
+        ['namespaced', 'without'], ['namespaced', 'with'], ['clusterWide', 'with'], ['clusterWide', 'without'],
+    ] as const)('every %s node opens its card on right-click, Enter and Space %s a provider', async (scope, providers) => {
+        const page = await mountMap(everyKind[scope].flows(), everyKind[scope].search);
+        const root = page.shadowRoot!;
+        if (providers === 'with') page.nodeCardProviders = [{ id: 'row', getItems: () => [{ kind: 'value', label: 'Plugin', value: '1' }] }];
+        await page.updateComplete;
+        const bodies = Array.from(root.querySelectorAll<SVGGElement>('g.node-body'));
+        expect(bodies.map(body => body.getAttribute('aria-label')).sort()).toEqual([...everyKind[scope].names].sort());
+        for (const body of bodies) {
+            expect([body.getAttribute('role'), body.getAttribute('tabindex')]).toEqual(['button', '0']);
+            for (const event of [
+                new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }),
+                new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+                new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }),
+            ]) {
+                expect(body.dispatchEvent(event)).toBe(false);
+                await page.updateComplete;
+                const card = root.querySelector('.node-card[role="dialog"]')!;
+                expect(card.getAttribute('aria-label')).toBe(`Details for ${body.getAttribute('aria-label')}`);
+                expect(card.textContent).toContain('All traffic with other nodes');
+                expect(pluginRows(root)?.textContent!.trim() ?? null).toBe(providers === 'with' ? 'Plugin: 1' : null);
+                window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+                await page.updateComplete;
+            }
+        }
+    });
+
+    test.each([
+        // A workload and a Service start with the traffic summary, with or without a Namespace.
+        ['namespaced', 'default/client', 'All traffic with other nodes'],
+        ['namespaced', 'shop/web', 'All traffic with other nodes'],
+        ['namespaced', '192.168.0.5', 'All traffic with other nodes'],
+        ['namespaced', 'undisclosed workloads in namespace hidden',
+            'Workloads in hidden are not shown. Seeing them requires watch on flows or get on flows/identity in hidden.'],
+        ['namespaced', 'undisclosed peer (default/client)', 'Endpoints in the cluster that you are not authorized to identify.'],
+        ['namespaced', 'External', 'Addresses outside the cluster, which have no Kubernetes identity to show.'],
+        ['clusterWide', 'namespace dev', '1 internal connection, 0 denied, 200 B.'],
+    ] as const)('the %s card of %s starts with %j', async (scope, name, first) => {
+        const page = await mountMap(everyKind[scope].flows(), everyKind[scope].search);
+        const root = page.shadowRoot!;
+        open(root.querySelector(`g.node-body[aria-label="${name}"]`)!);
+        await page.updateComplete;
+        expect(root.querySelector('.node-card .edge-details-rows > *')!.textContent).toBe(first);
+    });
+
+    test('summarizes every connection of the node and follows the graph while the card is open', async () => {
+        const toServer = (srcIP: string, dstIP: string, dstPort: number, overrides: Parameters<typeof makeFlow>[0] = {}) =>
+            makeFlow({ srcIP, dstIP, dstPort, ...overrides });
+        const flows = [
+            { ...toServer('10.0.0.1', '10.0.0.2', 80),
+                reverseStats: { packetTotalCount: 1, packetDeltaCount: 1, octetTotalCount: 1024, octetDeltaCount: 1024 } },
+            // Another client Pod: one peer, the client workload.
+            toServer('10.0.0.4', '10.0.0.3', 443, { ingressAction: NetworkPolicyRuleAction.Drop }),
+            toServer('10.0.0.9', '10.0.0.2', 8080, { srcPod: 'probe-abc12' }),
+            { ...makeFlow({ srcPod: 'server-xyz34', srcIP: '10.0.0.2', flowType: FlowType.ToExternal, dstIP: '8.8.8.8', dstPort: 53 }),
+                stats: { packetTotalCount: 1, packetDeltaCount: 1, octetTotalCount: 2048, octetDeltaCount: 2048 } },
+        ];
+        const page = await mountMap(flows);
+        const root = page.shadowRoot!;
+        const state = page as unknown as { _entries: FlowEntry[]; _edgeLimit: number; _busiestEdges: Set<string> };
+        // The summary counts edges the busiest-edges limit does not draw.
+        state._busiestEdges.clear();
+        state._edgeLimit = 1;
+        await page.updateComplete;
+        expect(root.querySelectorAll('.edges path')).toHaveLength(1);
+        open(root.querySelector('g.node-body[aria-label="default/server"]')!);
+        await page.updateComplete;
+        const summary = () => Array.from(root.querySelectorAll('.node-card .edge-details-rows > div'), row => row.textContent);
+        expect(summary()).toEqual([
+            'All traffic with other nodes',
+            'Incoming: 3 connections from 2 peers',
+            'Outgoing: 1 connection to 1 peer',
+            'Denied: 1 of 4 connections',
+            'Bytes: 3.2 KB sent · 400 B received',
+            'Incoming ports: TCP(80, 443, 8080)',
+        ]);
+        const store = new FlowStore();
+        store.upsertBatch([...flows, toServer('10.0.0.1', '10.0.0.2', 9090, { ingressAction: NetworkPolicyRuleAction.Reject })]);
+        state._entries = store.getAll();
+        await page.updateComplete;
+        expect(summary()).toEqual(expect.arrayContaining([
+            'Incoming: 4 connections from 2 peers',
+            'Denied: 2 of 5 connections',
+            'Incoming ports: TCP(80, 443, 8080, 9090)',
+        ]));
+    });
+
+    test('a folded Namespace with only internal traffic has no traffic with other nodes', async () => {
+        const page = await mountMap([makeFlow({ srcNs: 'solo', dstNs: 'solo' })], '/?namespace=_all');
+        const root = page.shadowRoot!;
+        open(root.querySelector('g.node-body[aria-label="namespace solo"]')!);
+        await page.updateComplete;
+        expect(Array.from(root.querySelectorAll('.node-card .edge-details-rows > div'), row => row.textContent))
+            .toEqual(['1 internal connection, 0 denied, 200 B.', 'All traffic with other nodes', 'None.']);
+    });
+
+    test('a folded Namespace card lists no incoming ports', async () => {
+        const page = await mountMap([makeFlow({ srcNs: 'dev', dstNs: 'prod', dstPort: 443 })], '/?namespace=_all');
+        const root = page.shadowRoot!;
+        open(root.querySelector('g.node-body[aria-label="namespace prod"]')!);
+        await page.updateComplete;
+        const rows = () => Array.from(root.querySelectorAll('.node-card .edge-details-rows > div'), row => row.textContent);
+        expect(rows()).toContain('Incoming: 1 connection from 1 peer');
+        expect(rows().filter(row => row!.startsWith('Incoming ports'))).toEqual([]);
+    });
+
+    test.each([700, 5000])('pans a hidden node at x=%i into the visible part of the map on Enter', async hiddenX => {
+        const pane = document.body.appendChild(document.createElement('div'));
+        pane.style.overflow = 'clip';
+        const page = await mountMap([makeFlow({})], undefined, pane);
+        const root = page.shadowRoot!;
+        const svg = root.querySelector<SVGSVGElement>('#graph-svg')!;
+        const zoom = (page as unknown as { _mapZoom: d3.ZoomBehavior<SVGSVGElement, unknown> })._mapZoom;
+        const node = root.querySelector<SVGGElement>('g.node-body[aria-label="default/client"]')!;
+        const datum = d3.select(node).datum() as { x: number; y: number };
+        // The node's box on the screen follows the map's transform, as it does in a browser.
+        const view = new DOMRect(25, 40, 1100, 900);
+        const clip = new DOMRect(view.left + 10, view.top + 45, 180, 120);
+        vi.spyOn(pane, 'getBoundingClientRect').mockReturnValue(clip);
+        vi.spyOn(pane, 'clientWidth', 'get').mockReturnValue(clip.width);
+        vi.spyOn(pane, 'clientHeight', 'get').mockReturnValue(clip.height);
+        vi.spyOn(root.querySelector('.map-container')!, 'getBoundingClientRect').mockReturnValue(view);
+        vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue(view);
+        vi.spyOn(node, 'getBoundingClientRect').mockImplementation(() => {
+            const [x, y] = d3.zoomTransform(svg).apply([datum.x, datum.y]);
+            return new DOMRect(view.left + x - 20, view.top + y - 10, 40, 20);
+        });
+        const partlyVisible = d3.zoomIdentity.translate(-5, 100).scale(1.5).translate(-datum.x, -datum.y);
+        d3.select(svg).call(zoom.transform, partlyVisible);
+        open(node);
+        await page.updateComplete;
+        expect(d3.zoomTransform(svg)).toBe(partlyVisible);
+        expect(root.querySelector('.node-card')).not.toBeNull();
+
+        d3.select(svg).call(zoom.transform, d3.zoomIdentity.translate(hiddenX, 500).scale(1.5).translate(-datum.x, -datum.y));
+        node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+        await page.updateComplete;
+        const panned = d3.zoomTransform(svg);
+        expect(panned.k).toBe(1.5);
+        const [x, y] = panned.apply([datum.x, datum.y]);
+        expect(x).toBeCloseTo(clip.left - view.left + clip.width / 2);
+        expect(y).toBeCloseTo(clip.top - view.top + clip.height / 2);
+        expect(root.querySelector('.node-card')).not.toBeNull();
+        expect(root.querySelector('g.map-content')!.getAttribute('transform')).toBe(panned.toString());
+
+        // A card whose node later leaves the map is still closed.
+        d3.select(svg).call(zoom.transform, d3.zoomIdentity.translate(5000, 4000).scale(1.5));
+        await page.updateComplete;
+        expect(root.querySelector('.node-card')).toBeNull();
+    });
+
+    test('every folded and withheld Namespace tooltip ends with the right-click hint', async () => {
+        const page = await mountMap(everyKind.clusterWide.flows(), everyKind.clusterWide.search);
+        const root = page.shadowRoot!;
+        const tooltip = root.querySelector<HTMLElement>('#graph-tooltip')!;
+        const names = [];
+        for (const body of root.querySelectorAll('g.node-body')) {
+            const name = body.getAttribute('aria-label')!;
+            if (name === 'External') continue;
+            body.dispatchEvent(new MouseEvent('mouseenter'));
+            expect(tooltip.lastElementChild!.textContent).toBe('Right-click for details.');
+            body.dispatchEvent(new MouseEvent('mouseleave'));
+            names.push(name);
+        }
+        expect(names.sort()).toEqual(['namespace dev', 'namespace prod', 'undisclosed workloads in namespace hidden']);
+    });
+});
+
+describe('AntreaFlowVisibilityPage — service map zoom controls', () => {
     const button = (page: AntreaFlowVisibilityPage, label: string) =>
         page.shadowRoot!.querySelector<HTMLButtonElement>(`.map-controls button[aria-label="${label}"]`)!;
     const atLimit = (page: AntreaFlowVisibilityPage, label: string) =>
@@ -3561,25 +4195,27 @@ describe('AntreaFlowVisibilityPage — collapsed peers in the service map', () =
         expect(graph.edges[0].connections).toHaveLength(2);
     });
 
-    // Form A's tooltip is actionable, so it is worth showing; Form B has no namespace to name,
-    // so its lock is a static marker with nothing behind it.
-    test('the collapsed namespace carries a tooltip and the anonymous peer does not', async () => {
+    test.each([
+        [['10.1.0.3'], '10.1.0.3'],
+        [['10.1.0.3', '10.1.0.4'], '2 addresses'],
+    ] as const)('describes a withheld Namespace and an undisclosed peer at %j', async (addresses, detail) => {
         const { page } = await graphFor([
             makeFlow({ srcIP: '10.0.0.1', dstIP: '10.1.0.1', dstNs: 'ns-c', dstPod: '', dstDisclosure: EndpointDisclosure.Flow }),
-            makeFlow({
-                srcIP: '10.0.0.2', dstIP: '10.1.0.3', dstNs: '', dstPod: '',
+            ...addresses.map(dstIP => makeFlow({
+                id: '', srcIP: '10.0.0.2', dstIP, dstNs: '', dstPod: '',
                 dstDisclosure: EndpointDisclosure.Flow, ingressAction: NetworkPolicyRuleAction.Drop,
-            }),
+            })),
         ]);
 
-        // aria-label, not an SVG <title>: the visible tooltip is drawn in the same panel the
+        // aria-description, not an SVG <title>: the visible tooltip is drawn in the same panel the
         // edge tooltip uses, and a <title> would stack the browser's own on top of it. The
-        // label is what a screen reader gets, and it carries the same string.
-        const labels = Array.from(page.shadowRoot!.querySelectorAll('#graph-svg .node-body[aria-label]'))
-            .map(g => g.getAttribute('aria-label'));
-        expect(labels).toHaveLength(1);
-        expect(labels[0]).toContain('Workloads in ns-c are not shown');
-        expect(labels[0]).toContain('watch on flows or get on flows/identity in ns-c');
+        // description is what a screen reader gets, and it carries the same string.
+        const root = page.shadowRoot!;
+        const namespace = root.querySelector('[aria-label="undisclosed workloads in namespace ns-c"]')!;
+        expect(namespace.getAttribute('aria-description')).toContain('Workloads in ns-c are not shown');
+        expect(namespace.getAttribute('aria-description')).toContain('watch on flows or get on flows/identity in ns-c');
+        const peer = root.querySelector('.node-body[aria-label^="undisclosed peer ("]')!;
+        expect(peer.getAttribute('aria-description')).toBe(detail);
         expect(page.shadowRoot!.querySelectorAll('#graph-svg title')).toHaveLength(0);
     });
 
@@ -5151,6 +5787,8 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
     });
 
     test('only the arrow expands a folded namespace and the header folds it again', async () => {
+        // Enter on the body opens its card, which watches the body's visibility.
+        vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
         const { page, state } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
         const root = page.shadowRoot!;
         const arrow = root.querySelector<SVGGElement>('.namespace-expand[aria-label="Expand namespace a"]')!;
@@ -5161,7 +5799,8 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(arrow.style.cursor).toBe('pointer');
         // jsdom does not hit-test, so check that nothing hides the arrow from the pointer or assistive technology.
         for (const attr of ['pointer-events', 'aria-hidden']) expect(arrow.hasAttribute(attr)).toBe(false);
-        for (const attr of ['role', 'tabindex', 'aria-label', 'aria-expanded']) expect(body.hasAttribute(attr)).toBe(false);
+        expect(body.getAttribute('aria-haspopup')).toBe('dialog');
+        expect(body.hasAttribute('aria-expanded')).toBe(false);
         body.querySelector('rect')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         await page.updateComplete;
@@ -5847,7 +6486,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(root.querySelector('.nodes .node')).toBe(node);
         expect(d3.select(node).on('mouseenter')).toBe(enter);
         expect(state._graphRef.nodes[0].internal!.bytes).toBe(3072);
-        expect(tooltip.textContent).toContain('1 internal connections, 0 denied, 3.0 KB');
+        expect(tooltip.textContent).toContain('1 internal connection, 0 denied, 3.0 KB');
         expect([tooltip.style.left, tooltip.style.top]).toEqual(['42px', '52px']);
         store.upsertBatch([makeFlow({ srcNs: 'a', dstNs: 'a', srcIP: '10.0.0.9', ingressAction: NetworkPolicyRuleAction.Drop })]);
         state._entries = store.getAll();
@@ -6437,11 +7076,11 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             makeFlow({ srcNs: 'a', dstNs: 'b', dstPort: 81, dstDisclosure: EndpointDisclosure.Flow }),
         ]);
         const root = page.shadowRoot!;
-        for (const [name, control] of [['namespace b', '.namespace-expand[role="button"]'], ['undisclosed workloads in namespace b', '.node-body[role="img"]']]) {
+        for (const [name, control] of [['namespace b', '.namespace-expand[role="button"]'], ['undisclosed workloads in namespace b', '.node-body[role="button"]']]) {
             const pin = root.querySelector<SVGTextElement>(`[aria-label="Keep edges highlighted for ${name}"]`)!;
             const node = pin.closest('.node')!;
             expect(node.querySelector(control)).not.toBeNull();
-            expect(pin.parentElement!.closest('[role="button"], [role="img"]')).toBeNull();
+            expect(pin.parentElement!.closest('[role="button"]')).toBeNull();
             pin.focus();
             expect(root.activeElement).toBe(pin);
             for (const [key, pressed] of [['Enter', 'true'], [' ', 'false']]) {
