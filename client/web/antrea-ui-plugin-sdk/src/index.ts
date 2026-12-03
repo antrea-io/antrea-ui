@@ -59,12 +59,13 @@ import type {
 //     needs only one.
 //   - `{ namespaceScope: true }`: on a route, the page is Namespace-aware (it shows content for
 //     one Namespace or all, keeping the choice in `?namespace=<name>` or `?namespace=_all`). On a
-//     sidebar entry or an Overview tab it only applies the availability rule below; the Overview
-//     page is already Namespace-aware and its tabs share its scope. Its
-//     `resources` list the permissions it reads (a plain array or `anyOf`; any one allowed is
-//     enough, and `allOf` is rejected). Without `clusterAdmin`, it shows to a user for whom those
-//     are not denied, who may list Namespaces, or who is named in at least one RoleBinding. With
-//     no `resources` it shows to every signed-in user. So it widens access: a user with a
+//     sidebar entry the flag only applies the availability rule below. Overview tabs share the
+//     page's scope. On a tab the flag also lets a Namespace picker use the tab's `resources` when
+//     the picker omits its own. The requirement's `resources` list the permissions the page reads
+//     (a plain array or `anyOf`). One allowed query is enough, and `allOf` is rejected.
+//     Without `clusterAdmin`, the item shows to a user for whom those permissions are not denied,
+//     who may list Namespaces, or who is named in at least one RoleBinding. With no `resources`
+//     it shows to every signed-in user. So it widens access: a user with a
 //     RoleBinding but without the permission sees the item and gets the API's 403, which the
 //     page must handle.
 // Gated items stay hidden until the summary has loaded, a malformed `requires` hides the item, and

@@ -1024,8 +1024,9 @@ shape.
   `{ anyOf: [...] }` needs one. `can()` treats an unknown verdict (incomplete
   rules) as passing, the same as for the built-in pages. It must not be empty.
 - `namespaceScope: true` declares a Namespace-aware page on a route. On a
-  sidebar entry or an Overview tab it only applies the availability rule (see
-  below).
+  sidebar entry it only applies the availability rule below. On an Overview
+  tab it also lets a Namespace picker use the tab's `resources` when the picker
+  omits its own.
 
 ```js
 // Cluster admins only.
@@ -1080,10 +1081,10 @@ federated Angular route reads `namespace` from the router itself.
 Overview and Flow Visibility, with the same default order, URL handling and
 last-scope bookkeeping. It renders into its own shadow root, so it needs none
 of your styles, and handles communication with the host itself. Pass it the
-`locationSearch` the host gave your element. When `resources` is omitted, the
-React host uses the `requires.resources` of your route, or of your Overview tab
-if that tab declares `requires.namespaceScope`; pass an
-array or `{ anyOf: [...] }` to override that declaration, for example when
+`locationSearch` the host gave your element. If your route or Overview tab
+declares `requires.namespaceScope: true`, the React host uses its
+`requires.resources` when the picker omits `resources`. Pass an array or
+`{ anyOf: [...] }` to override that declaration, for example when
 switching between watching and listing. Listen for
 `antrea-namespace-scope-state`, whose `detail` is the state (`scope`, `source`,
 `access`, `error`, `note`, `offerAll`). It bubbles but is not composed, so it

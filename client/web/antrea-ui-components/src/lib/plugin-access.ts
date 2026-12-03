@@ -33,18 +33,21 @@ export type PluginResourceRequirement = ResourceQuery[] | { allOf: ResourceQuery
  *
  * `clusterAdmin: true` decides visibility alone: `namespaceScope` and `resources` are ignored
  * for visibility, but on a route `namespaceScope` still enables Namespace scope behavior.
- * Otherwise, without `namespaceScope`, `resources` must hold cluster-wide. With it, the item is
- * for a Namespace-aware page (on a sidebar entry or an Overview tab, it only selects this rule):
- * its verdict comes from `resources` (allowed if any query is allowed, denied if all are denied;
- * with no `resources`, allowed only for a cluster admin and unknown for anyone else), and the
- * item shows unless that verdict is denied, or the user can reach at least one Namespace
- * (reachesNamespace()). A hint: Kubernetes RBAC still authorizes every call. `false` for either
- * flag means "not written". */
+ * On a sidebar entry, `namespaceScope` only applies the availability rule below. On an Overview
+ * tab it also lets a Namespace picker use the tab's `resources` when the picker omits its own.
+ *
+ * When `clusterAdmin` is false or omitted, `resources` must hold cluster-wide unless
+ * `namespaceScope` is true. In that case, any allowed query gives an allowed verdict and all
+ * queries must be denied for a denied verdict. With no `resources`, the verdict is allowed for
+ * a cluster admin and unknown for anyone else. The item shows if the verdict is not denied or
+ * the user can reach a Namespace (reachesNamespace()). Kubernetes RBAC still authorizes every
+ * call. `false` for either flag means "not written". */
 export interface PluginAccessRequirement {
     /** true: only users whose access summary reports clusterAdmin. */
     clusterAdmin?: boolean;
-    /** true: the route is a Namespace-aware page (on a sidebar entry or an Overview tab, only the
-     * availability rule applies); without clusterAdmin, reaching a Namespace also allows it. */
+    /** Declares a Namespace-aware route. On a sidebar entry, only the availability rule applies.
+     * On an Overview tab, the tab's `resources` also supply the defaults for its Namespace picker.
+     * Without `clusterAdmin`, reaching a Namespace also allows the item. */
     namespaceScope?: boolean;
     /** An unknown verdict counts as passing, as for the built-in pages. */
     resources?: PluginResourceRequirement;
