@@ -454,3 +454,47 @@ func TestLoadConfigRejectsFlowAggregatorKey(t *testing.T) {
 	_, err := loadConfigFromJSON(t, `{"flowAggregator": {"enabled": true, "address": "fa:14740"}}`)
 	require.ErrorContains(t, err, "configure flowSources instead")
 }
+
+func TestValidateSupportBundleCAConfigMap(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mutate  func(*SupportBundleHTTPSSource)
+		wantErr string
+	}{
+		{name: "valid", mutate: func(*SupportBundleHTTPSSource) {}},
+		{name: "missing namespace", mutate: func(s *SupportBundleHTTPSSource) { s.CAConfigMap.Namespace = "" }, wantErr: "https.caConfigMap.namespace"},
+		{name: "invalid namespace", mutate: func(s *SupportBundleHTTPSSource) { s.CAConfigMap.Namespace = "bad.namespace" }, wantErr: "https.caConfigMap.namespace"},
+		{name: "missing name", mutate: func(s *SupportBundleHTTPSSource) { s.CAConfigMap.Name = "" }, wantErr: "https.caConfigMap.name"},
+		{name: "invalid name", mutate: func(s *SupportBundleHTTPSSource) { s.CAConfigMap.Name = "Bad_Name" }, wantErr: "https.caConfigMap.name"},
+		{name: "caData conflict", mutate: func(s *SupportBundleHTTPSSource) { s.CAData = "PEM" }, wantErr: "at most one"},
+		{name: "caFile conflict", mutate: func(s *SupportBundleHTTPSSource) { s.CAFile = "/ca.crt" }, wantErr: "at most one"},
+		{name: "skip verification conflict", mutate: func(s *SupportBundleHTTPSSource) { s.InsecureSkipVerify = true }, wantErr: "https.insecureSkipVerify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := validConfig()
+			s := &SupportBundleHTTPSSource{URL: "https://foo", CAConfigMap: &SupportBundleCAConfigMap{Namespace: "source-ns", Name: "source.ca"}}
+			tc.mutate(s)
+			c.SupportBundle.ExtraSources = []SupportBundleExtraSource{{Name: "foo", HTTPS: s}}
+			err := validateConfig(c)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "supportBundle.extraSources[0] (foo)")
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadConfigSupportBundleCAConfigMap(t *testing.T) {
+	for _, key := range []string{"", "custom.crt"} {
+		t.Run(key, func(t *testing.T) {
+			c, err := loadConfigFromJSON(t, `{"supportBundle":{"extraSources":[{"name":"foo","https":{"url":"https://foo","caConfigMap":{"namespace":"source-ns","name":"source-ca","key":"`+key+`"}}}]}}`)
+			require.NoError(t, err)
+			if key == "" {
+				key = "ca.crt"
+			}
+			assert.Equal(t, &SupportBundleCAConfigMap{Namespace: "source-ns", Name: "source-ca", Key: key}, c.SupportBundle.ExtraSources[0].HTTPS.CAConfigMap)
+		})
+	}
+}

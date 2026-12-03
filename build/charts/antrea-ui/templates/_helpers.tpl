@@ -176,19 +176,27 @@ never reaches a path. */ -}}
 {{- printf "/app/supportbundle-ca/%d" . -}}
 {{- end -}}
 
-{{- /* supportBundle.extraSources as the backend reads them: https.caConfigMap is replaced with the
-caFile it is mounted as (key ca.crt by default). The backend validates the rest of each entry, but
-never sees https.caConfigMap, so mistakes in it are reported here. */ -}}
+{{- /* The shared source list also lets assembled charts append built-in sources. */ -}}
+{{- define "antrea-ui.supportBundleExtraSourceList" -}}
+{{- toYaml .Values.supportBundle.extraSources -}}
+{{- end -}}
+
+{{- /* Namespaced CA ConfigMaps are watched through the API. ConfigMaps without a namespace
+are mounted as caFile and read once at startup. */ -}}
 {{- define "antrea-ui.supportBundleExtraSources" -}}
 {{- $sources := list -}}
-{{- range $i, $source := .Values.supportBundle.extraSources -}}
+{{- range $i, $source := include "antrea-ui.supportBundleExtraSourceList" . | fromYamlArray -}}
 {{- with dig "caConfigMap" nil ($source.https | default dict) -}}
 {{- if $source.https.caData -}}
 {{- fail (printf "supportBundle.extraSources[%d] must not set both https.caData and https.caConfigMap" $i) -}}
 {{- end -}}
 {{- $_ := required (printf "supportBundle.extraSources[%d].https.caConfigMap.name is required" $i) .name -}}
 {{- $https := omit $source.https "caConfigMap" -}}
+{{- if .namespace -}}
+{{- $_ := set $https "caConfigMap" (dict "namespace" .namespace "name" .name "key" (.key | default "ca.crt")) -}}
+{{- else -}}
 {{- $_ := set $https "caFile" (printf "%s/%s" (include "antrea-ui.supportBundleCADir" $i) (.key | default "ca.crt")) -}}
+{{- end -}}
 {{- $source = set (omit $source "https") "https" $https -}}
 {{- end -}}
 {{- $sources = append $sources $source -}}

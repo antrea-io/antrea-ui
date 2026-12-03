@@ -14,3 +14,9 @@ To run the tests:
 ```bash
 go test -v ./test/e2e_helm
 ```
+
+Chart render tests can run without a cluster:
+
+```bash
+go test -v ./test/e2e_helm -run TestRender
+```

@@ -215,16 +215,28 @@ type SupportBundleExtraSource struct {
 type SupportBundleHTTPSSource struct {
 	// URL is the base URL of the source; antrea-ui appends /supportbundles to it.
 	URL string
-	// CAData is a PEM bundle used to verify the server certificate. When neither CAData nor
-	// CAFile is set, the system trust store is used.
+	// CAData is a PEM bundle used to verify the server certificate. When none of CAData,
+	// CAFile and CAConfigMap is set, the system trust store is used.
 	CAData string
 	// CAFile is the path, inside the backend container, to a PEM bundle used like CAData. It is
-	// read once at startup. At most one of CAData and CAFile may be set.
+	// read once at startup. At most one of CAData, CAFile and CAConfigMap may be set.
 	CAFile string
+	// CAConfigMap, when set, names a ConfigMap whose key holds the PEM bundle used like CAData. The
+	// backend watches it through the Kubernetes API, so a rotated CA takes effect without a restart,
+	// and a missing one fails only this source. At most one of CAData, CAFile and CAConfigMap may be set.
+	CAConfigMap *SupportBundleCAConfigMap
 	// ServerName overrides the name used to verify the server certificate.
 	ServerName string
 	// InsecureSkipVerify disables server certificate verification, for development only.
 	InsecureSkipVerify bool
+}
+
+// SupportBundleCAConfigMap locates a CA bundle in a ConfigMap of any namespace.
+type SupportBundleCAConfigMap struct {
+	Namespace string
+	Name      string
+	// Key defaults to ca.crt.
+	Key string
 }
 
 type PluginsConfig struct {
@@ -597,6 +609,20 @@ func validateSupportBundleConfig(c *SupportBundleConfig) error {
 		if source.HTTPS.CAData != "" && source.HTTPS.CAFile != "" {
 			return fmt.Errorf("supportBundle.extraSources[%d] (%s) must not set both https.caData and https.caFile", i, source.Name)
 		}
+		if cm := source.HTTPS.CAConfigMap; cm != nil {
+			if source.HTTPS.CAData != "" || source.HTTPS.CAFile != "" {
+				return fmt.Errorf("supportBundle.extraSources[%d] (%s) must set at most one of https.caData, https.caFile and https.caConfigMap", i, source.Name)
+			}
+			if len(validation.IsDNS1123Label(cm.Namespace)) != 0 {
+				return fmt.Errorf("supportBundle.extraSources[%d] (%s) https.caConfigMap.namespace must be a valid Kubernetes namespace name (DNS-1123 label)", i, source.Name)
+			}
+			if len(validation.IsDNS1123Subdomain(cm.Name)) != 0 {
+				return fmt.Errorf("supportBundle.extraSources[%d] (%s) https.caConfigMap.name must be a valid ConfigMap name (DNS-1123 subdomain)", i, source.Name)
+			}
+			if source.HTTPS.InsecureSkipVerify {
+				return fmt.Errorf("supportBundle.extraSources[%d] (%s) must not set both https.caConfigMap and https.insecureSkipVerify", i, source.Name)
+			}
+		}
 		if source.HTTPS.CAData != "" && !x509.NewCertPool().AppendCertsFromPEM([]byte(source.HTTPS.CAData)) {
 			return fmt.Errorf("supportBundle.extraSources[%d] (%s) https.caData holds no valid PEM certificate", i, source.Name)
 		}
@@ -705,6 +731,12 @@ func LoadConfig() (*Config, error) {
 	var config Config
 	if err := v.Unmarshal(&config); err != nil {
 		return nil, fmt.Errorf("error when unmarshalling config: %w", err)
+	}
+
+	for _, source := range config.SupportBundle.ExtraSources {
+		if source.HTTPS != nil && source.HTTPS.CAConfigMap != nil && source.HTTPS.CAConfigMap.Key == "" {
+			source.HTTPS.CAConfigMap.Key = "ca.crt"
+		}
 	}
 
 	if err := validateConfig(&config); err != nil {
