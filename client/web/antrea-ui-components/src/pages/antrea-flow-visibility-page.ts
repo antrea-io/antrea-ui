@@ -714,8 +714,9 @@ function nodeName(node: D3Node): string {
     }
 }
 
-function edgePinLabel(node: D3Node): string {
-    return `Keep edges highlighted for ${nodeName(node)}`;
+/** The accessible name of a node body whose activation toggles its kept edge highlight. */
+function nodeHighlightLabel(node: D3Node): string {
+    return `Highlight edges of ${nodeName(node)}`;
 }
 
 function namespaceTrafficTooltip(internal: NonNullable<WorkloadNode['internal']>): string {
@@ -768,6 +769,10 @@ function isNodeActivation(event: MouseEvent | KeyboardEvent): boolean {
     if (event.key !== 'Enter' && event.key !== ' ') return false;
     if (event.repeat) event.preventDefault();
     return !event.repeat;
+}
+
+function isShiftF10(event: KeyboardEvent): boolean {
+    return event.key === 'F10' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
 }
 
 // ── D3 node geometry ─────────────────────────────────────────────────────────
@@ -826,12 +831,10 @@ const COLLAPSED_NS_HEIGHT = 56;
 const DISCLOSURE_TARGET = 24;
 const DISCLOSURE_TRIANGLE = 'M-3.5,-5 L4,0 L-3.5,5 Z';
 const LOCK_SIZE = 11;
-// The edge pin's glyph is about this wide, and sits this far from the edge of the node it marks.
-const EDGE_PIN_SIZE = 12;
-const EDGE_PIN_GAP = 4;
 
-// Pointer travel below this distance is a click, as far as D3 suppressing the click is concerned
-// and as far as pinning a node is concerned.
+// Pointer travel below this distance is a click. Past it, a node or hull drag pins what it moves
+// and D3 suppresses the click that ends it. A pan below it still moves the map and still counts as
+// a click, so a slightly jittery click on the background releases the kept highlights.
 const DRAG_CLICK_DISTANCE = 3;
 
 interface DragSlop {
@@ -924,12 +927,6 @@ function nodeHalfSize(d: D3Node): { hw: number; hh: number } {
     // A pill is a rect with rx = hh. Narrower than a circle, SVG clamps rx to the half width and
     // draws an ellipse, which nodeBoundary does not model. Keep a pill at least as wide as one.
     return { hw: d.serviceOnly ? Math.max(w / 2, hh) : w / 2, hh };
-}
-
-/** Where the edge pin sits, as the centre of its glyph relative to the node's centre: just beyond
- * the node's right edge, or beyond the right vertex of a diamond. */
-export function edgePinPosition(d: D3Node): [number, number] {
-    return [nodeHalfSize(d).hw + EDGE_PIN_GAP + EDGE_PIN_SIZE / 2, 0];
 }
 
 export function nodeBoundary(d: D3Node, tx: number, ty: number, gap: number): [number, number] {
@@ -1135,7 +1132,13 @@ function collapsedNamespaceTooltip(namespace: string): string {
 
 /** The last line of an edge's tooltip. The tooltip shows only on pointer hover, and a click on
  * any part of the edge that shows it opens the edge's details. */
-export const EDGE_TOOLTIP_HINT = 'Click the edge to view more details.';
+export const EDGE_TOOLTIP_HINT = 'Click or right-click for details.';
+/** The first hint line of a folded or withheld Namespace's tooltip. A left click on the body that
+ * shows it toggles the body's kept highlight. */
+export const HIGHLIGHT_TOOLTIP_HINT = 'Click to keep its edges highlighted.';
+/** The first hint line instead of HIGHLIGHT_TOOLTIP_HINT while the body's highlight is kept, when
+ * a click releases it. */
+export const RELEASE_HIGHLIGHT_TOOLTIP_HINT = 'Click to release its highlight.';
 /** The last line of a folded or withheld Namespace's tooltip. A right-click on any node opens its card. */
 const NAMESPACE_TOOLTIP_HINT = 'Right-click for details.';
 
@@ -1276,6 +1279,8 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             z-index: 100; transition: opacity 150ms ease; pointer-events: none;
         }
         .map-tooltip-hint { margin-top: 4px; font-style: italic; color: var(--antrea-color-map-tooltip-muted, #adbbc4); }
+        /* Consecutive hints read as one block: only the first is set off from the lines above. */
+        .map-tooltip-hint + .map-tooltip-hint { margin-top: 0; }
         .map-legend {
             position: absolute; bottom: 10px; left: 10px;
             background: var(--antrea-color-map-legend-bg, rgba(20,32,40,0.9));
@@ -2217,7 +2222,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._shownEdgeCount = shownEdges.length;
         this._totalEdgeCount = graph.edges.length;
 
-        // Which edges are drawn, and the hover and pin state they are drawn with, are part of
+        // Which edges are drawn, and the hover and kept highlights they are drawn with, are part of
         // what the joins below render. Unchanged, the shortcut is safe; changed, it is not.
         const shapeKey = JSON.stringify([shownEdges.map(e => `${e.source}|${e.target}`).sort(),
             [...structuralKeys].sort(), [...this._pinnedNodes].sort(),
@@ -2303,11 +2308,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             for (const n of d3Nodes) {
                 if (n.userPinned) { n.userPinned = false; n.fx = null; n.fy = null; }
             }
-            restoreMapPositions(d3Nodes, resetPositions, node => {
-                const box = nodeBounds([node], nodeHalfSize);
-                box.right += EDGE_PIN_GAP + EDGE_PIN_SIZE;
-                return box;
-            });
+            restoreMapPositions(d3Nodes, resetPositions, node => nodeBounds([node], nodeHalfSize));
             // A batch of new flows may already be settling when Reset is clicked.
             if (this._mapLayoutPending) {
                 for (const n of d3Nodes) {
@@ -2348,14 +2349,15 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             };
         };
         const d3Links = shownEdges.map(toLink);
-        // Pinning changes visibility, while the same structural edges keep the layout stable.
+        // Kept highlights change visibility, while the same structural edges keep the layout stable.
         const layoutLinks = structural.map(toLink);
 
         const newViewport = d3svg.select('g.map-content').empty();
         const transform = newViewport ? this._mapTransform : d3.zoomTransform(svg);
         const container = d3svg.selectAll<SVGGElement, null>('g.map-content').data([null]).join('g')
             .attr('class', 'map-content').attr('transform', transform.toString());
-        const zoom = this._mapZoom ?? d3.zoom<SVGSVGElement, unknown>().scaleExtent([0.3, 3]);
+        const zoom = this._mapZoom ?? d3.zoom<SVGSVGElement, unknown>().scaleExtent([0.3, 3])
+            .clickDistance(DRAG_CLICK_DISTANCE);
         zoom.extent([[0, 0], [this._svgWidth, this._svgHeight]])
             .on('zoom', event => {
                 this._mapTransform = event.transform;
@@ -2447,17 +2449,26 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                     .attr('stroke-width', EDGE_STROKE_WIDTH);
                 this._hideTooltip();
             })
-            .on('click', (_event, d) => this._openEdgeDetails(d.edgeKey));
+            .on('click contextmenu', (event: MouseEvent, d) => {
+                if (event.type === 'contextmenu') event.preventDefault();
+                void this._openEdgeDetails(d.edgeKey);
+            });
         bindEdgeEvents(linkPaths);
         bindEdgeEvents(edgeHitPaths)
             .attr('role', 'button').attr('tabindex', 0)
+            .attr('aria-keyshortcuts', 'Shift+F10')
             .attr('aria-label', d => {
                 const edge = graph.edgeMap.get(d.edgeKey)!;
                 return `Show connections from ${nodeLabel(graph, edge.source)} to ${nodeLabel(graph, edge.target)}`;
             })
             .on('keydown', (event: KeyboardEvent, d) => {
-                if (event.key !== 'Enter' && event.key !== ' ') return;
+                const contextMenu = isShiftF10(event);
+                if (!contextMenu && event.key !== 'Enter' && event.key !== ' ') return;
                 event.preventDefault();
+                if (contextMenu) {
+                    if (event.repeat) return;
+                    this._swallowKeyboardContextMenu();
+                }
                 void this._openEdgeDetails(d.edgeKey);
             });
 
@@ -2527,18 +2538,25 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 this._hideTooltip();
             });
 
-        // Keep the expand arrow and the pin beside the body in the same translated group. This
-        // preserves their tab order and keeps them out of the body, a button whose children
-        // assistive technology does not expose.
+        // Keep the expand arrow beside the body, in the same translated group, rather than inside
+        // it. This keeps it after the body in tab order and out of a button-role body, whose
+        // children assistive technology does not expose.
         const nodeBodies = nodeGroup.selectAll<SVGGElement, D3Node>('g.node-body')
             .data(d => [d]).join(enter => enter.append('g').attr('class', 'node-body'));
         nodeBodies.filter(d => d.kind === 'namespace' || d.kind === 'undisclosedNamespace')
             .on('mouseenter', (event, d) => {
                 if (this._nodeCard) return;
-                const body = d.kind === 'namespace'
-                    ? namespaceTrafficTooltip(this._graphRef.nodeMap.get(d.id)!.internal!)
-                    : collapsedNamespaceTooltip(d.shortName);
-                this._showNodeTooltip(event, d.shortName, body, NAMESPACE_TOOLTIP_HINT);
+                // Rebuilt from the current state when a click toggles the highlight under the pointer.
+                const show = (at?: MouseEvent) => {
+                    const body = d.kind === 'namespace'
+                        ? namespaceTrafficTooltip(this._graphRef.nodeMap.get(d.id)!.internal!)
+                        : collapsedNamespaceTooltip(d.shortName);
+                    const hints = [this._pinnedNodes.has(d.id) ? RELEASE_HIGHLIGHT_TOOLTIP_HINT : HIGHLIGHT_TOOLTIP_HINT,
+                        NAMESPACE_TOOLTIP_HINT];
+                    this._showNodeTooltip(at, d.shortName, body, hints);
+                };
+                show(event);
+                this._refreshNodeTooltip = show;
             })
             .on('mousemove', event => {
                 if (!this._tooltipEl) return;
@@ -2619,7 +2637,8 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         nodeGroup.each((d, index, groups) => {
             const group = d3.select(groups[index]);
             // The arrow is the only expand control. The rest of the folded body drags the node,
-            // shows its traffic tooltip and opens its card.
+            // toggles its kept highlight on a click, shows its traffic tooltip and opens its card on a
+            // right-click.
             if (d.kind === 'namespace') {
                 group.selectAll<SVGGElement, D3Node>('g.namespace-expand').data([d]).join(enter => {
                     const button = enter.append('g').attr('class', 'namespace-expand')
@@ -2640,34 +2659,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                         this._toggleNamespace(d.namespace, event instanceof KeyboardEvent);
                     });
             }
-            group.selectAll<SVGTextElement, D3Node>('text.edge-pin')
-                .data(expandedEndpoint(d.id) ? [] : [d]).join('text')
-                .attr('class', 'edge-pin').text('↔').attr('text-anchor', 'middle').attr('dominant-baseline', 'central')
-                .attr('x', edgePinPosition(d)[0]).attr('y', edgePinPosition(d)[1])
-                .attr('role', 'button').attr('tabindex', 0)
-                .attr('aria-label', edgePinLabel(d))
-                .attr('aria-pressed', this._pinnedNodes.has(d.id) ? 'true' : 'false')
-                .style('cursor', 'pointer').style('fill', MAP_COLOR_VAR.nodeText)
-                .attr('font-weight', this._pinnedNodes.has(d.id) ? 'bold' : 'normal')
-                // Marking edges must not start the parent node's drag gesture and pin its position.
-                .on('mousedown', event => event.stopPropagation())
-                .on('touchstart', event => event.stopPropagation())
-                .on('click', event => { event.stopPropagation(); togglePin(d.id); })
-                .on('keydown', event => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault(); event.stopPropagation(); togglePin(d.id);
-                    }
-                });
         });
         // After the arrows exist, since they carry the counts for assistive technology.
         syncNamespaceCounts(svg, graph);
         this._bindNodeActions();
-        const togglePin = (id: string) => {
-            if (this._pinnedNodes.has(id)) this._pinnedNodes.delete(id);
-            else this._pinnedNodes.add(id);
-            this._buildServiceMap();
-            this.requestUpdate();
-        };
         const applyHighlight = (highlighted: Set<string>, edges: WorkloadEdge[]) => {
             const connected = new Set(highlighted);
             for (const e of edges) {
@@ -2876,10 +2871,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
      * looks nothing like the edge panel a few pixels away, and it takes about a second to appear.
      * Assistive technology gets a description instead, from aria-description: a withheld
      * Namespace's body carries its tooltip text, and a folded Namespace's expand arrow carries
-     * only its internal connection and denied counts, not the byte count or the hint. A <title>
+     * only its internal connection and denied counts, not the byte count or the hints. A <title>
      * as well would pop a native tooltip on top of this one.
      */
-    private _showNodeTooltip(event: MouseEvent, heading: string, body: string, hint: string) {
+    private _showNodeTooltip(event: MouseEvent | undefined, heading: string, body: string, hints: string[]) {
         const tip = this._tooltipEl;
         if (!tip) return;
         // textContent, not innerHTML: a namespace name is server-supplied data, not markup.
@@ -2893,14 +2888,18 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         text.className = 'node-tooltip-body';
         text.style.maxWidth = '260px';
         tip.append(header, text);
-        if (hint) tip.append(tooltipHint(hint));
+        tip.append(...hints.map(tooltipHint));
         this._hoveredEdgeKey = null;
-        this._positionTooltip(event);
+        if (event) this._positionTooltip(event);
         tip.style.opacity = '1';
     }
 
+    // Redraws the visible Namespace tooltip in place, or is unset while none is shown.
+    private _refreshNodeTooltip?: () => void;
+
     private _hideTooltip() {
         this._hoveredEdgeKey = null;
+        this._refreshNodeTooltip = undefined;
         if (this._tooltipEl) this._tooltipEl.style.opacity = '0';
     }
 
@@ -3150,27 +3149,122 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     private _bindNodeActions() {
         if (!this._svgEl) return;
         d3.select(this._svgEl).selectAll<SVGGElement, D3Node>('g.node-body').each((node, index, elements) => {
-            // A folded Namespace's arrow sits beside its body, so a card never takes over expanding.
-            // A withheld Namespace's tooltip names the grant that would disclose it, which its
-            // description carries for assistive technology.
+            const anchor = elements[index];
+            // A member of an expanded Namespace has every edge drawn already, so it keeps no highlight.
+            const highlightable = !node.hideNamespace;
+            // A folded Namespace's arrow sits beside its body, so neither a highlight nor a card
+            // ever takes over expanding. A withheld Namespace's tooltip names the grant that would
+            // disclose it, which its description carries for assistive technology.
             let description: string | null = null;
             if (node.kind === 'undisclosedNamespace') description = collapsedNamespaceTooltip(node.shortName);
             if (node.kind === 'undisclosed') description = node.detail;
-            d3.select<SVGGElement, D3Node>(elements[index])
-                .attr('role', 'button').attr('tabindex', 0).attr('aria-haspopup', 'dialog').attr('aria-label', nodeName(node))
+            d3.select<SVGGElement, D3Node>(anchor)
+                .attr('role', 'button').attr('tabindex', 0)
+                .attr('aria-label', highlightable ? nodeHighlightLabel(node) : nodeName(node))
+                .attr('aria-pressed', highlightable ? String(this._pinnedNodes.has(node.id)) : null)
                 .attr('aria-description', description)
-                // A right-click opens the card. Enter and Space serve keyboard users, and a click with
-                // detail 0, which is what a screen reader sends to activate a button, serves assistive
-                // technology. A real left click, whose detail is 1 or more, is left to the node's
-                // drag. A finger tap is such a click, and iOS and iPadOS Safari send no contextmenu
-                // on long-press, so touch users there cannot open a card.
-                .on('contextmenu.nodeAction keydown.nodeAction click.nodeAction', (event, d) => {
-                    const synthesizedClick = event.type === 'click' && event.detail === 0 && event.button === 0;
-                    if (event.type === 'contextmenu' || synthesizedClick
-                        || (event.type === 'keydown' && isNodeActivation(event))) this._openNodeCard(event, elements[index], d);
+                .attr('aria-haspopup', highlightable ? null : 'dialog')
+                .attr('aria-keyshortcuts', 'Shift+F10')
+                // A left click, Enter, Space, and a click with detail 0, which is what a screen reader
+                // sends to activate a button, toggle the node's kept highlight. A drag does not: D3
+                // swallows the click that ends it. A card opens on a right-click, on the ContextMenu
+                // key, which sends contextmenu itself, and on Shift+F10, handled here because not every
+                // browser sends contextmenu for it. That keydown is cancelled, and the contextmenu that
+                // a browser still sends for it is swallowed wherever it lands, since focus has already
+                // moved to the card. If focus returns to the node while its card is open, the
+                // ContextMenu key keeps that card. A right-click closes it on pointerdown and opens
+                // it again on contextmenu. A node that keeps no highlight opens its card on Enter,
+                // Space or a click with detail 0, while a real left click is left to the node's drag.
+                // A finger tap is a click, and iOS and iPadOS Safari send no contextmenu on long-press,
+                // so touch users there cannot open a card.
+                .on('click.nodeAction keydown.nodeAction contextmenu.nodeAction', (event: MouseEvent | KeyboardEvent, d) => {
+                    if (event.type === 'contextmenu') {
+                        if (this._nodeCard?.anchor === anchor) event.preventDefault();
+                        else this._openNodeCard(event, anchor, d);
+                        return;
+                    }
+                    if (event instanceof KeyboardEvent && isShiftF10(event)) {
+                        event.preventDefault();
+                        if (!event.repeat) {
+                            this._openNodeCard(event, anchor, d);
+                            this._swallowKeyboardContextMenu();
+                        }
+                        return;
+                    }
+                    if (!isNodeActivation(event)) return;
+                    if (highlightable) {
+                        event.preventDefault();
+                        this._toggleKeptHighlight(d.id);
+                    } else if (event instanceof KeyboardEvent || event.detail === 0) {
+                        this._openNodeCard(event, anchor, d);
+                    }
                 });
         });
     }
+
+    private _swallowMenuAbort?: AbortController;
+
+    // Cancels the one contextmenu event that a browser may send after Shift+F10, wherever it lands.
+    // The listeners end at that contextmenu, or at the next pointer press or key other than the
+    // Shift+F10 chord, so a later right-click opens a card normally.
+    private _swallowKeyboardContextMenu() {
+        this._swallowMenuAbort?.abort();
+        const abort = new AbortController();
+        this._swallowMenuAbort = abort;
+        const root = this.shadowRoot!;
+        const opts = { capture: true, signal: abort.signal };
+        root.addEventListener('contextmenu', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            abort.abort();
+        }, opts);
+        root.addEventListener('pointerdown', () => abort.abort(), opts);
+        root.addEventListener('keydown', event => {
+            const { key } = event as KeyboardEvent;
+            if (key !== 'F10' && key !== 'Shift') abort.abort();
+        }, opts);
+    }
+
+    private _toggleKeptHighlight(id: string) {
+        if (this._pinnedNodes.has(id)) this._pinnedNodes.delete(id);
+        else this._pinnedNodes.add(id);
+        this._buildServiceMap();
+        this._refreshNodeTooltip?.();
+        this.requestUpdate();
+    }
+
+    private _clearKeptHighlights() {
+        if (!this._pinnedNodes.size) return;
+        this._pinnedNodes.clear();
+        this._buildServiceMap();
+        this._refreshNodeTooltip?.();
+        this.requestUpdate();
+    }
+
+    // Empty map space is the background and an expanded Namespace's hull. A click there releases
+    // every kept highlight; nodes, edges and Namespace controls handle their own clicks, and D3
+    // swallows the click that ends a pan or a drag.
+    private _onMapClick = (event: MouseEvent) => {
+        const target = event.target as Element;
+        if (target !== event.currentTarget && !target.closest('.ns-hulls')) return;
+        if (isNodeActivation(event)) this._clearKeptHighlights();
+    };
+
+    // One Escape does one thing. An open node card closes first, through its own listener, then
+    // the edge details, and only then the kept highlights.
+    private _onMapKeydown = (event: KeyboardEvent) => {
+        if (event.key !== 'Escape' || this._nodeCard) return;
+        if (!this._selectedEdgeKey) {
+            this._clearKeptHighlights();
+            return;
+        }
+        const focused = this.shadowRoot?.activeElement;
+        this._selectedEdgeKey = null;
+        // An edge drawn only while selected goes with its details, and may take the focus with it.
+        void this.updateComplete.then(() => {
+            if (focused && !focused.isConnected) this._svgEl?.focus({ preventScroll: true });
+        });
+    };
 
     private _openNodeCard(event: Event, anchor: SVGGElement, node: D3Node) {
         this._closeNodeCard();
@@ -3207,7 +3301,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         window.addEventListener('keydown', this._onNodeCardKey, options);
     }
 
-    /** On activation, center a hidden node in the visible part of the map at the current zoom. */
+    /** Focus never pans the map, so a key that opens a card can reach a node that is panned or
+     * zoomed out of view: Shift+F10 or the ContextMenu key on any node, or Enter or Space on a
+     * member of an expanded Namespace. Center a hidden node in the visible part of the map at the
+     * current zoom. A node already in view leaves the map as it is. */
     private _panNodeIntoView(anchor: SVGGElement, node: D3Node, clipping: OpenNodeCard['clipping']) {
         if (!this._svgEl || !this._mapZoom || node.x === undefined || node.y === undefined) return;
         const { left, top, right, bottom } = visibleMapBounds(this._svgEl.getBoundingClientRect(), clipping);
@@ -3437,13 +3534,14 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                         ${[25, 50, 100, 200, 0].map(n => html`<option value=${n} .selected=${n === this._edgeLimit}>${n || 'All'}</option>`)}
                     </select>
                     <span class="map-edge-count">${this._shownEdgeCount} of ${this._totalEdgeCount} edges</span>
-                    <span>Hover to highlight all of a node's edges and show their ports. Click ↔ to keep the highlight; click again to release it.
+                    <span>Hover to highlight all of a node's edges and show their ports. Click a node to keep its highlight; click it again or click empty space to release it.
                         ${this._edgeLimit > 0 ? html`${extraEdgeSources} can show more than ${this._edgeLimit} edges.` : nothing}
                     </span>
                 </div>
             </div>
             <div class="map-container">
-                <svg id="graph-svg" tabindex="-1" class="map-svg" part="map-svg" width=${this._svgWidth} height=${this._svgHeight} aria-busy=${this._mapLayoutStatic ? 'true' : 'false'}></svg>
+                <svg id="graph-svg" tabindex="-1" class="map-svg" part="map-svg" width=${this._svgWidth} height=${this._svgHeight} aria-busy=${this._mapLayoutStatic ? 'true' : 'false'}
+                    @click=${this._onMapClick} @keydown=${this._onMapKeydown}></svg>
                 ${this._mapLayoutStatic && !this._mapLayoutSnapshot ? html`<div class="map-loading" role="status">Loading map…</div>` : nothing}
                 <div id="graph-tooltip" class="map-tooltip" part="map-tooltip"></div>
                 <div class="map-legend" part="map-legend">
