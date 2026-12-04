@@ -771,6 +771,10 @@ function isNodeActivation(event: MouseEvent | KeyboardEvent): boolean {
     return !event.repeat;
 }
 
+function isShiftF10(event: KeyboardEvent): boolean {
+    return event.key === 'F10' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+}
+
 // ── D3 node geometry ─────────────────────────────────────────────────────────
 
 export interface D3Node extends d3.SimulationNodeDatum { internal?: WorkloadNode['internal']; userPinned?: boolean; hideNamespace?: boolean; id: string; shortName: string; namespace: string; kind: NodeKind; detail: string; serviceOnly: boolean; }
@@ -1128,7 +1132,7 @@ function collapsedNamespaceTooltip(namespace: string): string {
 
 /** The last line of an edge's tooltip. The tooltip shows only on pointer hover, and a click on
  * any part of the edge that shows it opens the edge's details. */
-export const EDGE_TOOLTIP_HINT = 'Click the edge to view more details.';
+export const EDGE_TOOLTIP_HINT = 'Click or right-click for details.';
 /** The first hint line of a folded or withheld Namespace's tooltip. A left click on the body that
  * shows it toggles the body's kept highlight. */
 export const HIGHLIGHT_TOOLTIP_HINT = 'Click to keep its edges highlighted.';
@@ -2445,17 +2449,26 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                     .attr('stroke-width', EDGE_STROKE_WIDTH);
                 this._hideTooltip();
             })
-            .on('click', (_event, d) => this._openEdgeDetails(d.edgeKey));
+            .on('click contextmenu', (event: MouseEvent, d) => {
+                if (event.type === 'contextmenu') event.preventDefault();
+                void this._openEdgeDetails(d.edgeKey);
+            });
         bindEdgeEvents(linkPaths);
         bindEdgeEvents(edgeHitPaths)
             .attr('role', 'button').attr('tabindex', 0)
+            .attr('aria-keyshortcuts', 'Shift+F10')
             .attr('aria-label', d => {
                 const edge = graph.edgeMap.get(d.edgeKey)!;
                 return `Show connections from ${nodeLabel(graph, edge.source)} to ${nodeLabel(graph, edge.target)}`;
             })
             .on('keydown', (event: KeyboardEvent, d) => {
-                if (event.key !== 'Enter' && event.key !== ' ') return;
+                const contextMenu = isShiftF10(event);
+                if (!contextMenu && event.key !== 'Enter' && event.key !== ' ') return;
                 event.preventDefault();
+                if (contextMenu) {
+                    if (event.repeat) return;
+                    this._swallowKeyboardContextMenu();
+                }
                 void this._openEdgeDetails(d.edgeKey);
             });
 
@@ -3158,19 +3171,19 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 // key, which sends contextmenu itself, and on Shift+F10, handled here because not every
                 // browser sends contextmenu for it. That keydown is cancelled, and the contextmenu that
                 // a browser still sends for it is swallowed wherever it lands, since focus has already
-                // moved to the card. A right-click on the node whose card is open keeps that card. A
-                // node that keeps no highlight opens its card on Enter, Space or a click with detail 0
-                // instead, while a real left click on it is left to the node's drag. A finger tap is a
-                // click, and iOS and iPadOS Safari send no contextmenu on long-press, so touch users
-                // there cannot open a card.
+                // moved to the card. If focus returns to the node while its card is open, the
+                // ContextMenu key keeps that card. A right-click closes it on pointerdown and opens
+                // it again on contextmenu. A node that keeps no highlight opens its card on Enter,
+                // Space or a click with detail 0, while a real left click is left to the node's drag.
+                // A finger tap is a click, and iOS and iPadOS Safari send no contextmenu on long-press,
+                // so touch users there cannot open a card.
                 .on('click.nodeAction keydown.nodeAction contextmenu.nodeAction', (event: MouseEvent | KeyboardEvent, d) => {
                     if (event.type === 'contextmenu') {
                         if (this._nodeCard?.anchor === anchor) event.preventDefault();
                         else this._openNodeCard(event, anchor, d);
                         return;
                     }
-                    if (event instanceof KeyboardEvent && event.key === 'F10'
-                        && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+                    if (event instanceof KeyboardEvent && isShiftF10(event)) {
                         event.preventDefault();
                         if (!event.repeat) {
                             this._openNodeCard(event, anchor, d);
@@ -3202,6 +3215,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         const opts = { capture: true, signal: abort.signal };
         root.addEventListener('contextmenu', event => {
             event.preventDefault();
+            event.stopPropagation();
             abort.abort();
         }, opts);
         root.addEventListener('pointerdown', () => abort.abort(), opts);

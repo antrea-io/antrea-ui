@@ -1664,7 +1664,7 @@ describe('Service Map plugin node cards', () => {
         const getItems = vi.fn<NodeCardProvider['getItems']>(() => [{ kind: 'value', label: 'Pods', value: '2' }]);
         page.nodeCardProviders = [{ id: 'pods', getItems }];
         await page.updateComplete;
-        const node = page.shadowRoot!.querySelector('g.node-body')!;
+        const node = page.shadowRoot!.querySelector<SVGGElement>('g.node-body')!;
         expect(node.getAttribute('aria-keyshortcuts')).toBe('Shift+F10');
         expect(node.hasAttribute('aria-haspopup')).toBe(false);
         for (const event of [
@@ -1687,11 +1687,15 @@ describe('Service Map plugin node cards', () => {
         // The swallowed event ended the swallower, so a right-click outside any node is not cancelled.
         expect(page.shadowRoot!.querySelector('.map-toolbar')!.dispatchEvent(
             new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))).toBe(true);
-        // A genuine right-click on the node opens a card.
-        closeButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+        // The context menu key on the node reuses the card without fetching its rows again.
+        node.focus();
+        expect(node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))).toBe(false);
+        expect(getItems).toHaveBeenCalledTimes(1);
+        // A right-click on the same node closes the card on pointerdown and opens a fresh one.
+        node.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true, composed: true }));
         await page.updateComplete;
         expect(page.shadowRoot!.querySelector('.node-card')).toBeNull();
-        expect(node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))).toBe(false);
+        expect(open(node)).toBe(true);
         expect(getItems).toHaveBeenCalledTimes(2);
         await page.updateComplete;
         expect(page.shadowRoot!.querySelector('.node-card')!.textContent).toContain('Pods: 2');
@@ -2263,7 +2267,7 @@ describe('Service Map plugin node cards', () => {
         expect(d3.zoomTransform(svg)).toBe(partlyVisible);
         expect(root.querySelector('.node-card')).not.toBeNull();
 
-        // A right-click on the node whose card is open keeps that card, so close it first.
+        // A keyboard contextmenu on the same node keeps its open card. Close it to test a fresh open.
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
         await page.updateComplete;
         expect(root.querySelector('.node-card')).toBeNull();
@@ -2608,15 +2612,15 @@ describe('AntreaFlowVisibilityPage — antrea-edge-selected extension point', ()
         expect(detail).toMatchObject({ protected: true, ingressPolicyNames: ['allow-client'] });
     });
 
-    test.each(['keyboard', 'path click', 'label click'])('focuses the details on %s and returns focus to the edge on Escape', async action => {
+    test.each(['Enter', 'Space', 'path click', 'label click'])('focuses the details on %s and returns focus to the edge on Escape', async action => {
         const page = await mountWithOneEdge();
         const root = page.shadowRoot!;
         const hit = root.querySelector<SVGPathElement>('.edge-hit-targets [role="button"]')!;
         const label = root.querySelector<SVGGElement>('.edge-labels g')!;
         expect(hit.getAttribute('aria-label')).toBe('Show connections from client to server');
-        if (action === 'keyboard') {
+        if (action === 'Enter' || action === 'Space') {
             hit.focus();
-            hit.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+            hit.dispatchEvent(new KeyboardEvent('keydown', { key: action === 'Enter' ? 'Enter' : ' ', bubbles: true }));
         } else {
             const target = action === 'path click' ? root.querySelector('.edges path')! : label;
             target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -2628,6 +2632,47 @@ describe('AntreaFlowVisibilityPage — antrea-edge-selected extension point', ()
         await page.updateComplete;
         expect(root.querySelector('.edge-details')).toBeNull();
         expect(root.activeElement).toBe(hit);
+    });
+
+    test.each([
+        ['right-click on the edge', '.edges path', 2],
+        ['right-click on its wider target', '.edge-hit-targets path', 2],
+        ['right-click on its label', '.edge-labels rect', 2],
+        ['context menu key on the focused edge', '.edge-hit-targets path', 0],
+    ] as const)('%s opens edge details and cancels the browser menu', async (_action, selector, button) => {
+        const page = await mountWithOneEdge();
+        const root = page.shadowRoot!;
+        const target = root.querySelector<SVGElement>(selector)!;
+        if (button === 0) target.focus();
+        const menu = new MouseEvent('contextmenu', { button, bubbles: true, cancelable: true });
+        expect(target.dispatchEvent(menu)).toBe(false);
+        await page.updateComplete;
+        const close = root.querySelector<HTMLButtonElement>('.edge-details-close')!;
+        expect(root.activeElement).toBe(close);
+        close.click();
+        await page.updateComplete;
+        expect(root.activeElement).toBe(root.querySelector('.edge-hit-targets path'));
+    });
+
+    test('Shift+F10 on a focused edge opens details and cancels the follow-up contextmenu', async () => {
+        const page = await mountWithOneEdge();
+        const root = page.shadowRoot!;
+        const hit = root.querySelector<SVGPathElement>('.edge-hit-targets path')!;
+        hit.focus();
+        expect(hit.getAttribute('aria-keyshortcuts')).toBe('Shift+F10');
+        const keydown = (init: KeyboardEventInit) => hit.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'F10', bubbles: true, cancelable: true, ...init }));
+        expect(keydown({})).toBe(true);
+        expect(keydown({ shiftKey: true, repeat: true })).toBe(false);
+        await page.updateComplete;
+        expect(root.querySelector('.edge-details')).toBeNull();
+        expect(keydown({ shiftKey: true })).toBe(false);
+        await page.updateComplete;
+        const close = root.querySelector<HTMLButtonElement>('.edge-details-close')!;
+        expect(root.activeElement).toBe(close);
+        const menu = () => new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+        expect(close.dispatchEvent(menu())).toBe(false);
+        expect(close.dispatchEvent(menu())).toBe(true);
     });
 
     test('clicking the close button emits null', async () => {
