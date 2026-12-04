@@ -29,6 +29,14 @@ describe('streamFilterKey', () => {
         expect(streamFilterKey(a)).toBe(streamFilterKey(b));
     });
 
+    it('compares a relative window by its length, not the time it resolves to', () => {
+        const a: FlowStreamFilter = { follow: false, sinceSeconds: 900 };
+        expect(streamFilterKey(a)).toBe(streamFilterKey({ follow: false, sinceSeconds: 900 }));
+        expect(streamFilterKey(a)).not.toBe(streamFilterKey({ follow: false, sinceSeconds: 1800 }));
+        expect(streamFilterKey(a)).not.toBe(streamFilterKey({ follow: false }));
+        expect(streamFilterKey({ follow: false, sinceSeconds: 0 })).not.toBe(streamFilterKey({ follow: false }));
+    });
+
     it('changes when a filter field changes', () => {
         const empty: FlowStreamFilter = {};
         const withNs: FlowStreamFilter = { namespaces: ['default'] };
@@ -768,6 +776,21 @@ describe('FlowStreamClient', () => {
         client.start();
         await vi.advanceTimersByTimeAsync(0);
         expect(cb.onCompleted).toHaveBeenCalledWith({ snapshotCount: 2, maxCount: 2, truncated: true });
+    });
+    test('a relative window is resolved to since again on the client\'s own reconnect', async () => {
+        vi.setSystemTime(new Date('2026-10-23T01:00:00Z'));
+        stubFetch(async () => closingSseResponse([]));
+        const sinceOf = (call: number) => new URL(fetchMock.mock.calls[call][0], 'http://test').searchParams.get('since');
+        const client = new FlowStreamClient({ clusterWide: true, follow: true, sinceSeconds: 900 }, makeCallbacks(), 10_000);
+        client.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sinceOf(0)).toBe('2026-10-23T00:45:00.000Z');
+
+        await vi.advanceTimersByTimeAsync(3_600_000);
+        expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+        const last = fetchMock.mock.calls.length - 1;
+        expect(Date.parse(sinceOf(last) as string)).toBeGreaterThan(Date.parse('2026-10-23T01:00:00Z'));
+        client.stop();
     });
     test('finite completion flushes the final batch and never reconnects', async () => {
         stubFetch(async () => closingSseResponse([

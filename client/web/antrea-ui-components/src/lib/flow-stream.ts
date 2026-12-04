@@ -52,23 +52,39 @@ export type FlowStreamScope =
     | { observedNamespace: string; clusterWide?: never }
     | { observedNamespace?: never; clusterWide: true };
 
-export interface FlowQueryOptions {
+/** The start of a query's window: either a fixed time, or a window that ends when the
+ * request is sent. Modeled as a union, like FlowStreamScope, so naming both is a compile error. */
+export type FlowQuerySince =
+    | {
+        /** A fixed start time. A re-sent query covers everything from it up to the time of the
+         * request, so a window that is meant to trail the clock should use `sinceSeconds`. */
+        since?: string;
+        sinceSeconds?: never;
+    }
+    | {
+        since?: never;
+        /** A window of this many seconds that ends when the request is sent. The page resolves
+         * it to an absolute `since` each time it sends a request - on a host's change, a scope
+         * change, applying or resetting filters, resuming after a pause and a reconnect - so the
+         * window does not grow while the page stays open. */
+        sinceSeconds?: number;
+    };
+
+export type FlowQueryOptions = FlowQuerySince & {
     /** Names a configured flow source. Left unset, the backend picks the first source able to
      * serve the request, and no source parameter is sent. */
     source?: string;
     follow?: boolean;
-    since?: string;
     maxCount?: number;
     /** Re-runs a query whose other parameters are unchanged. The page ignores a query equal to
-     * the one it has open, so a host that wants to refresh a query with a fixed or no `since`,
-     * or retry one that failed, hands over the same query with a different requestId. It is part
-     * of the query's identity but is never sent to the backend. */
+     * the one it has open, so a host that wants to refresh or retry a query hands over the same
+     * query with a different requestId. It is part of the query's identity but is never sent to the backend. */
     requestId?: string | number;
-}
+};
 export type FlowStreamFilter = FlowPeerFilter & FlowStreamScope & FlowQueryOptions;
 /** What a host asks the flow page to show. `follow: true` is a live stream; `follow: false` is a
  * finite query that ends with a completion event. */
-export interface FlowQuery extends FlowQueryOptions { follow: boolean; }
+export type FlowQuery = FlowQueryOptions & { follow: boolean };
 /** The backend's completion event. `truncated` is true when the source had more records than
  * `maxCount`: the result is incomplete, and which records made it in is arbitrary. */
 export interface FlowQueryCompletion { snapshotCount: number; maxCount: number; truncated: boolean; }
@@ -107,7 +123,10 @@ export function streamFilterKey(f: FlowStreamFilter): string {
     return JSON.stringify({
         source: f.source ?? '',
         follow: f.follow ?? true,
+        // The relative window, not the time it resolves to: that moves with every request, and
+        // an unchanged query must stay equal to itself.
         since: f.since ?? '',
+        sinceSeconds: f.sinceSeconds ?? null,
         maxCount: f.maxCount ?? 0,
         requestId: f.requestId ?? '',
         namespaces,
@@ -168,7 +187,13 @@ function buildStreamURL(filter: FlowStreamFilter): string {
     const params = new URLSearchParams();
     if (filter.source) params.set('source', filter.source);
     if (filter.follow !== undefined) params.set('follow', String(filter.follow));
-    if (filter.since) params.set('since', filter.since);
+    if (filter.sinceSeconds !== undefined) {
+        // Resolved here, on every connect including the client's own reconnects, so each attempt
+        // counts back from now.
+        params.set('since', new Date(Date.now() - filter.sinceSeconds * 1000).toISOString());
+    } else if (filter.since) {
+        params.set('since', filter.since);
+    }
     if (filter.maxCount !== undefined) params.set('maxCount', String(filter.maxCount));
     if (filter.namespaces?.length) params.set('namespaces', filter.namespaces.join(','));
     if (filter.pods?.length) params.set('pods', filter.pods.join(','));
