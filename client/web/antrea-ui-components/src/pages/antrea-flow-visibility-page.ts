@@ -1302,11 +1302,16 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         .map-control-btn:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--antrea-color-text, #e9ecef); }
         .map-control-btn:focus-visible { outline: 2px solid var(--antrea-color-primary, #0079b8); outline-offset: 1px; }
         .map-control-btn:disabled, .map-control-btn[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
-        /* Chromium's user agent stylesheet outlines an SVG element on :focus, so a node body clicked
-         * with the mouse would keep a focus ring. Outline a node body only on :focus-visible, as
+        /* Chromium's user agent stylesheet outlines an SVG element on :focus, so a focusable map
+         * element clicked with the mouse, or given the focus back when its card or details are
+         * closed with the mouse, would keep a focus ring. Outline these only on :focus-visible, as
          * the map controls are. */
-        .node-body:focus { outline: none; }
-        .node-body:focus-visible { outline: 2px solid var(--antrea-color-primary, #0079b8); outline-offset: 1px; }
+        .map-svg:focus, .node-body:focus, .edge-hit-targets path:focus,
+        .namespace-header:focus, .namespace-expand:focus { outline: none; }
+        .map-svg:focus-visible, .node-body:focus-visible, .edge-hit-targets path:focus-visible,
+        .namespace-header:focus-visible, .namespace-expand:focus-visible {
+            outline: 2px solid var(--antrea-color-primary, #0079b8); outline-offset: 1px;
+        }
         .map-legend-title {
             display: flex; align-items: center; gap: 4px; padding: 0; cursor: pointer;
             background: none; border: 0; border-radius: 2px;
