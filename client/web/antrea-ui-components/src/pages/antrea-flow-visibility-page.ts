@@ -3187,7 +3187,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                         event.preventDefault();
                         if (!event.repeat) {
                             this._openNodeCard(event, anchor, d);
-                            if (this._nodeCard) this._swallowKeyboardContextMenu();
+                            this._swallowKeyboardContextMenu();
                         }
                         return;
                     }
