@@ -1380,9 +1380,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     @state() private _paused = false;
     /** What to show: unset is live data from the default source, with no source named in the
      * request. Set by the host, which owns the controls that choose it (see the `controls` slot),
-     * and refreshed by handing over a new query: a new `since` for a finite one, or a new `requestId` to
-     * re-run the same query. Only a query
-     * that differs from the one open changes the stream. */
+     * and refreshed by handing over a new query: a new `since` for a finite one with a fixed
+     * window, or a new `requestId` to re-run the same query, which is how to refresh one with
+     * a `sinceSeconds` window. Only a query that differs from the one open changes the stream. */
     @property({ attribute: false }) flowQuery?: FlowQuery;
     // A finite query's progress, reported to the host in a FLOW_QUERY_STATE_EVENT. _resultLimit is
     // the query's limit as the backend reports it in the completion event (its resultLimit(), the
@@ -1663,7 +1663,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         const q = this.flowQuery;
         return scope ? {
             ...this._peerFilter, ...scope,
-            ...(q ? { source: q.source, follow: q.follow, since: q.since, maxCount: q.maxCount, requestId: q.requestId } : {}),
+            ...(q ? {
+                source: q.source, follow: q.follow, maxCount: q.maxCount, requestId: q.requestId,
+                ...(q.sinceSeconds !== undefined ? { sinceSeconds: q.sinceSeconds } : { since: q.since }),
+            } : {}),
         } : null;
     }
 

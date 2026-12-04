@@ -29,7 +29,7 @@ import {
     typedNamespace, typedPod, typedService,
 } from './antrea-flow-visibility-page';
 import { FLOW_QUERY_STATE_EVENT } from '../lib/flow-stream';
-import type { FlowQuery, FlowQueryStateDetail, FlowStreamFilter } from '../lib/flow-stream';
+import type { FlowPeerFilter, FlowQuery, FlowQueryStateDetail, FlowStreamFilter } from '../lib/flow-stream';
 import { resetAccessSummary } from '../lib/access-api';
 import {
     Flow,
@@ -4676,6 +4676,64 @@ describe('flowQuery', () => {
         expect(streamCalls(fetchMock)).toHaveLength(2);
         expect(streamParams(streamCalls(fetchMock)[1]).get('since')).toBe('2026-03-25T00:15:00.000Z');
         expect(signals[0]?.aborted).toBe(true);
+    });
+
+    describe('with a relative window', () => {
+        const NOW = new Date('2026-03-25T01:00:00.000Z');
+        const sinceOf = (fetchMock: ReturnType<typeof vi.fn>, call: number) =>
+            streamParams(streamCalls(fetchMock)[call]).get('since');
+        const hourLater = async () => { await vi.advanceTimersByTimeAsync(3_600_000); };
+        const peerFilter = (page: AntreaFlowVisibilityPage, filter: FlowPeerFilter) =>
+            (page as unknown as { _applyFilter(filter: FlowPeerFilter): void })._applyFilter(filter);
+        const clickButton = async (page: AntreaFlowVisibilityPage, text: string) => {
+            Array.from(page.shadowRoot!.querySelectorAll<HTMLElement>('.filter-actions antrea-button'))
+                .find(b => b.textContent!.trim() === text)!.click();
+            await page.updateComplete;
+            await vi.advanceTimersByTimeAsync(0);
+        };
+
+        test('applying a filter counts the window from the time of the request', async () => {
+            vi.setSystemTime(NOW);
+            const fetchMock = vi.fn(async () => finiteResponse([FINITE_COMPLETE]));
+            const page = await mount(fetchMock, { flowQuery: { follow: false, sinceSeconds: 900 } });
+            expect(sinceOf(fetchMock, 0)).toBe('2026-03-25T00:45:00.000Z');
+
+            await hourLater();
+            peerFilter(page, { pods: ['server'] });
+            await page.updateComplete;
+            await vi.advanceTimersByTimeAsync(0);
+            expect(streamCalls(fetchMock)).toHaveLength(2);
+            expect(sinceOf(fetchMock, 1)).toBe('2026-03-25T01:45:00.000Z');
+        });
+
+        test('Reset counts the window from the time of the request', async () => {
+            vi.setSystemTime(NOW);
+            const fetchMock = vi.fn(async () => finiteResponse([FINITE_COMPLETE]));
+            const page = await mount(fetchMock, { flowQuery: { follow: false, sinceSeconds: 900 } });
+            peerFilter(page, { pods: ['server'] });
+            await page.updateComplete;
+            await vi.advanceTimersByTimeAsync(0);
+            expect(streamCalls(fetchMock)).toHaveLength(2);
+
+            await hourLater();
+            await clickButton(page, 'Reset');
+            expect(streamCalls(fetchMock)).toHaveLength(3);
+            expect(sinceOf(fetchMock, 2)).toBe('2026-03-25T01:45:00.000Z');
+        });
+
+        test('an equal query does not reopen the stream, and a new requestId does', async () => {
+            vi.setSystemTime(NOW);
+            const fetchMock = vi.fn(async () => finiteResponse([FINITE_COMPLETE]));
+            const page = await mount(fetchMock, { flowQuery: { follow: false, sinceSeconds: 900 } });
+
+            await hourLater();
+            await setQuery(page, { follow: false, sinceSeconds: 900 });
+            expect(streamCalls(fetchMock)).toHaveLength(1);
+
+            await setQuery(page, { follow: false, sinceSeconds: 900, requestId: 1 });
+            expect(streamCalls(fetchMock)).toHaveLength(2);
+            expect(sinceOf(fetchMock, 1)).toBe('2026-03-25T01:45:00.000Z');
+        });
     });
 
     test('naming another source is another request', async () => {
