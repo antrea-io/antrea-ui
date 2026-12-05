@@ -2951,7 +2951,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
 
         const rows = (page: AntreaFlowVisibilityPage) => page.shadowRoot!.querySelectorAll('tbody tr');
         const pagerText = (page: AntreaFlowVisibilityPage) =>
-            page.shadowRoot!.querySelector('.flow-list-scroll + .connection-pages [role="status"]')?.textContent;
+            page.shadowRoot!.querySelector('.flow-list-scroll + .connection-pages span')?.textContent;
         const pagerButton = (page: AntreaFlowVisibilityPage, label: string) =>
             Array.from(page.shadowRoot!.querySelectorAll<HTMLButtonElement>('.flow-list-scroll + .connection-pages button'))
                 .find(b => b.textContent === label)!;
@@ -5707,7 +5707,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         await page.updateComplete;
         expect(rows()).toHaveLength(1);
         expect(rows()[0].textContent).toContain('TCP/8025');
-        expect(root.querySelector('.connection-pages [role="status"]')?.textContent).toBe('26–26 of 26');
+        expect(root.querySelector('.connection-pages span')?.textContent).toBe('26–26 of 26');
         expect(root.activeElement).toBe(root.querySelector('.connection-pages button:first-child'));
         await update(page, state, flows.slice(0, 2));
         expect(rows()).toHaveLength(2);

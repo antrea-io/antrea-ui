@@ -1189,7 +1189,7 @@ function renderPager(start: number, pageSize: number, count: number, move: (step
     return html`
         <div class="connection-pages">
             <button type="button" ?disabled=${start === 0} @click=${() => move(-1)}>Previous</button>
-            <span role="status">${start + 1}–${end} of ${count}</span>
+            <span>${start + 1}–${end} of ${count}</span>
             <button type="button" ?disabled=${end === count} @click=${() => move(1)}>Next</button>
         </div>`;
 }
