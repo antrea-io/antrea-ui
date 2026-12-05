@@ -24,7 +24,7 @@ import { SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT } from '../lib/namespace-scope';
 import type { ScopeChangeDetail, ScopeChosenDetail } from '../lib/namespace-scope';
 import type { AntreaFlowVisibilityPage, D3Node } from './antrea-flow-visibility-page';
 import {
-    EDGE_TOOLTIP_HINT, edgeLabelPosition, HIGHLIGHT_TOOLTIP_HINT, NodeIndex, nodeBoundary, RELEASE_HIGHLIGHT_TOOLTIP_HINT,
+    EDGE_TOOLTIP_HINT, edgeLabelPosition, FLOWS_PER_PAGE, HIGHLIGHT_TOOLTIP_HINT, NodeIndex, nodeBoundary, RELEASE_HIGHLIGHT_TOOLTIP_HINT,
     searchFilterOptions,
     typedNamespace, typedPod, typedService,
 } from './antrea-flow-visibility-page';
@@ -2920,6 +2920,191 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
         expect(page.shadowRoot!.querySelectorAll('tbody tr')).toHaveLength(0);
         expect(page.shadowRoot!.textContent).toContain('0 connections');
     });
+
+    describe('paging', () => {
+        // Each flow is its own connection through its destination port, and its source pod name
+        // sorts in the order the flows were made.
+        const podName = (i: number) => `pod-${String(i).padStart(4, '0')}`;
+        const makeFlows = (count: number) => Array.from({ length: count }, (_, i) =>
+            makeFlow({ srcPod: podName(i), dstPort: 1000 + i }));
+
+        async function mountFlows(flows: Flow[]) {
+            const page = await mount(vi.fn(async () => sseResponse([flowEventChunk(flows)])), { search: '/?namespace=ns-a' });
+            for (let i = 0; i < 5 && page.shadowRoot!.querySelectorAll('tbody tr').length === 0; i++) {
+                await vi.advanceTimersByTimeAsync(1000);
+                await page.updateComplete;
+            }
+            return page;
+        }
+
+        async function mountLiveFlows() {
+            let controller!: ReadableStreamDefaultController<Uint8Array>;
+            const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
+            const page = await mount(async () => new Response(stream));
+            async function send(flows: Flow[]) {
+                controller.enqueue(new TextEncoder().encode(flowEventChunk(flows)));
+                await vi.advanceTimersByTimeAsync(1000);
+                await page.updateComplete;
+            }
+            return { page, send };
+        }
+
+        const rows = (page: AntreaFlowVisibilityPage) => page.shadowRoot!.querySelectorAll('tbody tr');
+        const pagerText = (page: AntreaFlowVisibilityPage) =>
+            page.shadowRoot!.querySelector('.flow-list-scroll + .connection-pages [role="status"]')?.textContent;
+        const pagerButton = (page: AntreaFlowVisibilityPage, label: string) =>
+            Array.from(page.shadowRoot!.querySelectorAll<HTMLButtonElement>('.flow-list-scroll + .connection-pages button'))
+                .find(b => b.textContent === label)!;
+        async function click(page: AntreaFlowVisibilityPage, el: HTMLElement) {
+            el.click();
+            await page.updateComplete;
+        }
+        async function filterBy(page: AntreaFlowVisibilityPage, text: string) {
+            const input = page.shadowRoot!.querySelector<HTMLInputElement>('.flow-filter-input')!;
+            input.value = text;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            await page.updateComplete;
+        }
+        const sourceHeader = (page: AntreaFlowVisibilityPage) =>
+            Array.from(page.shadowRoot!.querySelectorAll('th')).find(th => th.textContent?.includes('Source'))!;
+
+        test('draws one page of rows and moves between pages', async () => {
+            const page = await mountFlows(makeFlows(FLOWS_PER_PAGE + 5));
+            await click(page, sourceHeader(page));
+
+            expect(rows(page)).toHaveLength(FLOWS_PER_PAGE);
+            expect(rows(page)[0].textContent).toContain(podName(0));
+            expect(page.shadowRoot!.textContent).toContain(`${FLOWS_PER_PAGE + 5} connections`);
+            expect(pagerText(page)).toBe(`1–${FLOWS_PER_PAGE} of ${FLOWS_PER_PAGE + 5}`);
+            expect(pagerButton(page, 'Previous').disabled).toBe(true);
+
+            pagerButton(page, 'Next').focus();
+            await click(page, pagerButton(page, 'Next'));
+            expect(rows(page)).toHaveLength(5);
+            expect(rows(page)[0].textContent).toContain(podName(FLOWS_PER_PAGE));
+            expect(pagerText(page)).toBe(`${FLOWS_PER_PAGE + 1}–${FLOWS_PER_PAGE + 5} of ${FLOWS_PER_PAGE + 5}`);
+            expect(pagerButton(page, 'Next').disabled).toBe(true);
+            expect(page.shadowRoot!.activeElement).toBe(pagerButton(page, 'Previous'));
+
+            await click(page, pagerButton(page, 'Previous'));
+            expect(rows(page)).toHaveLength(FLOWS_PER_PAGE);
+            expect(rows(page)[0].textContent).toContain(podName(0));
+            expect(page.shadowRoot!.activeElement).toBe(pagerButton(page, 'Next'));
+        });
+
+        test('sorts all entries before slicing a page', async () => {
+            const page = await mountFlows(makeFlows(FLOWS_PER_PAGE + 5));
+            await click(page, sourceHeader(page));
+            await click(page, sourceHeader(page));
+
+            expect(rows(page)[0].textContent).toContain(podName(FLOWS_PER_PAGE + 4));
+        });
+
+        test('keeps rows with equal sort values on the same page across live batches', async () => {
+            const { page, send } = await mountLiveFlows();
+            const flows = makeFlows(FLOWS_PER_PAGE + 1);
+            await send(flows);
+            const protocol = Array.from(page.shadowRoot!.querySelectorAll('th')).find(th => th.textContent?.includes('Protocol'))!;
+            await click(page, protocol);
+            await click(page, pagerButton(page, 'Next'));
+            expect(rows(page)[0].textContent).toContain(podName(FLOWS_PER_PAGE));
+
+            // All flows use TCP. Refreshing the oldest moves it to the end of the store.
+            await send([flows[0]]);
+            expect(rows(page)[0].textContent).toContain(podName(FLOWS_PER_PAGE));
+        });
+
+        test('has no pager when every entry fits on one page', async () => {
+            const page = await mountFlows(makeFlows(FLOWS_PER_PAGE));
+
+            expect(rows(page)).toHaveLength(FLOWS_PER_PAGE);
+            expect(pagerText(page)).toBeUndefined();
+        });
+
+        test.each([1, 2])('stays on page %i when a live eviction removes the page being viewed', async remainingPages => {
+            const { page, send } = await mountLiveFlows();
+            const lastRow = remainingPages * FLOWS_PER_PAGE;
+            const firstRow = lastRow - FLOWS_PER_PAGE + 1;
+            const count = lastRow + 1;
+            (page as unknown as { _store: FlowStore })._store = new FlowStore(count);
+
+            await send(makeFlows(count));
+            await filterBy(page, 'pod-');
+            for (let i = 0; i < remainingPages; i++) {
+                await click(page, pagerButton(page, 'Next'));
+            }
+            expect(rows(page)).toHaveLength(1);
+            pagerButton(page, 'Previous').focus();
+
+            await send([makeFlow({ srcPod: 'other' })]);
+            expect(rows(page)).toHaveLength(FLOWS_PER_PAGE);
+            expect(pagerText(page)).toBe(remainingPages === 1 ? undefined : `${firstRow}–${lastRow} of ${lastRow}`);
+            expect(page.shadowRoot!.activeElement).toBe(remainingPages === 1
+                ? page.shadowRoot!.querySelector('.flow-filter-input') : pagerButton(page, 'Previous'));
+
+            // The same connection now matches. Stay on the page the user was moved to.
+            await send([makeFlow({ srcPod: 'pod-returned' })]);
+            expect(pagerText(page)).toBe(`${firstRow}–${lastRow} of ${count}`);
+        });
+
+        test('returns to the first page when the text filter changes', async () => {
+            const page = await mountFlows(makeFlows(FLOWS_PER_PAGE + 5));
+            await click(page, pagerButton(page, 'Next'));
+
+            await filterBy(page, 'pod-');
+
+            expect(pagerText(page)!.startsWith('1–')).toBe(true);
+        });
+
+        test('returns to the first page when the sort changes', async () => {
+            const page = await mountFlows(makeFlows(FLOWS_PER_PAGE + 5));
+            await click(page, pagerButton(page, 'Next'));
+
+            await click(page, sourceHeader(page));
+
+            expect(pagerText(page)!.startsWith('1–')).toBe(true);
+        });
+
+        test('returns to the first page when flows are cleared and refilled in the Service Map', async () => {
+            const { page, send } = await mountLiveFlows();
+            const flows = makeFlows(FLOWS_PER_PAGE + 5);
+            await send(flows);
+            await click(page, pagerButton(page, 'Next'));
+            page.viewMode = 'map';
+            await page.updateComplete;
+
+            const clear = Array.from(page.shadowRoot!.querySelectorAll<HTMLElement>('antrea-button'))
+                .find(b => b.textContent?.trim() === 'Clear')!;
+            await click(page, clear);
+            await send(flows);
+            page.viewMode = 'list';
+            await page.updateComplete;
+
+            expect(pagerText(page)!.startsWith('1–')).toBe(true);
+        });
+
+        test('scrolls the list to the top when the page changes', async () => {
+            const page = await mountFlows(makeFlows(FLOWS_PER_PAGE + 5));
+            const scroller = page.shadowRoot!.querySelector<HTMLElement>('.flow-list-scroll')!;
+            scroller.scrollTop = 40;
+
+            await click(page, pagerButton(page, 'Next'));
+
+            expect(scroller.scrollTop).toBe(0);
+        });
+
+        test('does not sort again when only unrelated state changes', async () => {
+            const page = await mountFlows(makeFlows(FLOWS_PER_PAGE + 5));
+            await click(page, sourceHeader(page));
+            const compare = vi.spyOn(String.prototype, 'localeCompare');
+
+            page.requestUpdate();
+            await page.updateComplete;
+
+            expect(compare).not.toHaveBeenCalled();
+            compare.mockRestore();
+        });
+    });
 });
 
 describe('AntreaFlowVisibilityPage — multiselect dropdown', () => {
@@ -5516,13 +5701,18 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         const rows = () => root.querySelectorAll('.edge-connection');
         expect(rows()).toHaveLength(25);
         expect(rows()[0].textContent).toContain('TCP/8000');
-        root.querySelector<HTMLButtonElement>('.connection-pages button:last-child')!.click();
+        const next = root.querySelector<HTMLButtonElement>('.connection-pages button:last-child')!;
+        next.focus();
+        next.click();
         await page.updateComplete;
         expect(rows()).toHaveLength(1);
         expect(rows()[0].textContent).toContain('TCP/8025');
+        expect(root.querySelector('.connection-pages [role="status"]')?.textContent).toBe('26–26 of 26');
+        expect(root.activeElement).toBe(root.querySelector('.connection-pages button:first-child'));
         await update(page, state, flows.slice(0, 2));
         expect(rows()).toHaveLength(2);
         expect(root.querySelector('.connection-pages')).toBeNull();
+        expect(root.activeElement).toBe(root.querySelector('.edge-details-close'));
     });
 
     test('counter updates retain edge widths and layout forces without DOM writes', async () => {
