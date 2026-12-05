@@ -655,6 +655,8 @@ const OUTCOME_ROLES = {
 type ConnectionOutcome = keyof typeof OUTCOME_ROLES;
 const CONNECTION_OUTCOMES = Object.keys(OUTCOME_ROLES) as ConnectionOutcome[];
 const CONNECTIONS_PER_PAGE = 25;
+/** Rows the Flow List draws at once: laying out all 10,000 stored entries on every batch freezes the page. */
+export const FLOWS_PER_PAGE = 100;
 
 /** Whether a rule dropped or rejected the connection in any of the verdicts it was reported with. */
 function isDenied(entry: FlowEntry): boolean {
@@ -1479,6 +1481,12 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     @state() private _sortField: SortField = 'lastSeen';
     @state() private _sortDir: SortDir = 'desc';
     @state() private _textFilter = '';
+    @state() private _flowPage = 0;
+    // The filtered and sorted list, kept until one of its inputs changes so that an unrelated
+    // re-render does not sort every entry again.
+    private _sortedFlows?: {
+        entries: FlowEntry[]; text: string; field: SortField; dir: SortDir; sorted: FlowEntry[];
+    };
 
     // Service map
     @state() private _svgWidth = 1100;
@@ -1596,7 +1604,6 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     // The key of the request the open stream was built from, or '' when there is none. Compared
     // against itself to decide whether a change actually needs a reconnect.
     private _filterKey = '';
-    private _refreshTimer: ReturnType<typeof setInterval> | null = null;
     private _ro: ResizeObserver | null = null;
     private _roHost: HTMLElement | null = null;
     @state() private _graphRef = buildGraph([]);
@@ -1616,9 +1623,6 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
 
     override connectedCallback() {
         super.connectedCallback();
-        this._refreshTimer = setInterval(() => {
-            if (this._store.size() > 0) this._entries = this._store.getAll();
-        }, 5000);
         window.addEventListener('pointerdown', this._handleDocClick);
     }
 
@@ -1701,7 +1705,6 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._ro?.disconnect();
         this._ro = null;
         this._roHost = null;
-        if (this._refreshTimer) { clearInterval(this._refreshTimer); this._refreshTimer = null; }
         window.removeEventListener('pointerdown', this._handleDocClick);
     }
 
@@ -1715,6 +1718,11 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         if (this._scopeHandle) this._refreshStream();
         if (changed.has('_menuQuery') || changed.has('_pendingDirection') || changed.has('_nsOpen') || changed.has('_podOpen') || changed.has('_svcOpen')) {
             this._menuRows = null;
+        }
+        // A live batch can evict a matching flow and remove the page being viewed.
+        if (this.viewMode === 'list' && this._flowPage > 0) {
+            const pageCount = Math.ceil(this._filteredSortedFlows().length / FLOWS_PER_PAGE);
+            this._flowPage = Math.max(0, Math.min(this._flowPage, pageCount - 1));
         }
         // The Lit details panel and the D3 paths must render the same stream snapshot.
         if (this.viewMode === 'map' && (changed.has('_entries') || changed.has('viewMode') ||
@@ -1748,6 +1756,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
 
     override updated(changed: Map<string, unknown>) {
         super.updated(changed);
+        if (changed.has('_flowPage')) {
+            const scroll = this.renderRoot.querySelector('.flow-list-scroll');
+            if (scroll) scroll.scrollTop = 0;
+        }
         if ((changed.has('_nsOpen') || changed.has('_podOpen') || changed.has('_svcOpen'))) {
             this.renderRoot.querySelector<HTMLInputElement>('.multiselect-search')?.focus();
         }
@@ -1984,6 +1996,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
 
         this._store.clear();
         this._entries = [];
+        this._flowPage = 0;
         this._evictionWarning = false;
         this._counters = 'totals';
         this._droppedCount = 0;
@@ -3105,17 +3118,13 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     }
 
     private _renderFlowList() {
-        let filtered = this._entries;
-        if (this._textFilter) filtered = filtered.filter(e => matchesText(e, this._textFilter));
-        const sorted = [...filtered].sort((a, b) => {
-            const aVal = sortValue(a, this._sortField);
-            const bVal = sortValue(b, this._sortField);
-            const cmp = typeof aVal === 'number' && typeof bVal === 'number' ? aVal - bVal : String(aVal).localeCompare(String(bVal));
-            return this._sortDir === 'asc' ? cmp : -cmp;
-        });
+        const sorted = this._filteredSortedFlows();
+        const start = this._flowPage * FLOWS_PER_PAGE;
+        const end = Math.min(start + FLOWS_PER_PAGE, sorted.length);
         const onSort = (field: SortField) => {
             if (this._sortField === field) this._sortDir = this._sortDir === 'asc' ? 'desc' : 'asc';
             else { this._sortField = field; this._sortDir = 'asc'; }
+            this._flowPage = 0;
         };
         // Plugin-inserted columns (via registerFlowTableColumnsProcessor) have no `field`, so
         // they render but aren't sortable — see BASE_COLUMNS' comment. Each processor is
@@ -3136,7 +3145,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             <div style="display:flex;flex-direction:column;gap:1rem;max-width:100%">
                 <div class="flow-list-header">
                     <input class="flow-filter-input" type="text" placeholder="Filter flows…" .value=${this._textFilter}
-                        @input=${(e: Event) => { this._textFilter = (e.target as HTMLInputElement).value; }} />
+                        @input=${(e: Event) => { this._textFilter = (e.target as HTMLInputElement).value; this._flowPage = 0; }} />
                     <span class="text-muted">${sorted.length} connections</span>
                 </div>
                 <div class="flow-list-scroll">
@@ -3145,13 +3154,39 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                             <th part="table-header-cell" class=${col.field ? 'sortable' : ''} @click=${() => { if (col.field) onSort(col.field); }}>
                                 ${col.label}${col.field && this._sortField === col.field ? (this._sortDir === 'asc' ? ' ▲' : ' ▼') : ''}
                             </th>`)}</tr></thead>
-                        <tbody>${sorted.map(entry => html`<tr>
+                        <tbody>${sorted.slice(start, end).map(entry => html`<tr>
                             ${columns.map(col => html`<td part="table-cell">${col.render(entry)}</td>`)}
                         </tr>`)}</tbody>
                     </table>
                 </div>
+                ${sorted.length > FLOWS_PER_PAGE ? html`
+                    <div class="connection-pages">
+                        <button type="button" ?disabled=${start === 0} @click=${() => this._flowPage--}>Previous</button>
+                        <span>${start + 1}–${end} of ${sorted.length}</span>
+                        <button type="button" ?disabled=${end === sorted.length} @click=${() => this._flowPage++}>Next</button>
+                    </div>` : nothing}
             </div>
         `;
+    }
+
+    /** The entries that match the text filter, in sort order. Paging slices this, never _entries. */
+    private _filteredSortedFlows(): FlowEntry[] {
+        const m = this._sortedFlows;
+        if (m && m.entries === this._entries && m.text === this._textFilter &&
+            m.field === this._sortField && m.dir === this._sortDir) {
+            return m.sorted;
+        }
+        const text = this._textFilter;
+        const entries = text ? this._entries.filter(e => matchesText(e, text)) : this._entries;
+        // Computing a key is costly for the endpoint columns, so it is done once per entry, not
+        // once per comparison.
+        const sign = this._sortDir === 'asc' ? 1 : -1;
+        const sorted = entries.map(entry => ({ entry, key: sortValue(entry, this._sortField) }))
+            .sort((a, b) => sign * (typeof a.key === 'number' && typeof b.key === 'number'
+                ? a.key - b.key : String(a.key).localeCompare(String(b.key))))
+            .map(k => k.entry);
+        this._sortedFlows = { entries: this._entries, text, field: this._sortField, dir: this._sortDir, sorted };
+        return sorted;
     }
 
     private _bindNodeActions() {
