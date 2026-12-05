@@ -2937,9 +2937,21 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
             return page;
         }
 
+        async function mountLiveFlows() {
+            let controller!: ReadableStreamDefaultController<Uint8Array>;
+            const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
+            const page = await mount(async () => new Response(stream));
+            async function send(flows: Flow[]) {
+                controller.enqueue(new TextEncoder().encode(flowEventChunk(flows)));
+                await vi.advanceTimersByTimeAsync(1000);
+                await page.updateComplete;
+            }
+            return { page, send };
+        }
+
         const rows = (page: AntreaFlowVisibilityPage) => page.shadowRoot!.querySelectorAll('tbody tr');
         const pagerText = (page: AntreaFlowVisibilityPage) =>
-            page.shadowRoot!.querySelector('.flow-list-scroll + .connection-pages span')?.textContent;
+            page.shadowRoot!.querySelector('.flow-list-scroll + .connection-pages [role="status"]')?.textContent;
         const pagerButton = (page: AntreaFlowVisibilityPage, label: string) =>
             Array.from(page.shadowRoot!.querySelectorAll<HTMLButtonElement>('.flow-list-scroll + .connection-pages button'))
                 .find(b => b.textContent === label)!;
@@ -2966,15 +2978,18 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
             expect(pagerText(page)).toBe(`1–${FLOWS_PER_PAGE} of ${FLOWS_PER_PAGE + 5}`);
             expect(pagerButton(page, 'Previous').disabled).toBe(true);
 
+            pagerButton(page, 'Next').focus();
             await click(page, pagerButton(page, 'Next'));
             expect(rows(page)).toHaveLength(5);
             expect(rows(page)[0].textContent).toContain(podName(FLOWS_PER_PAGE));
             expect(pagerText(page)).toBe(`${FLOWS_PER_PAGE + 1}–${FLOWS_PER_PAGE + 5} of ${FLOWS_PER_PAGE + 5}`);
             expect(pagerButton(page, 'Next').disabled).toBe(true);
+            expect(page.shadowRoot!.activeElement).toBe(pagerButton(page, 'Previous'));
 
             await click(page, pagerButton(page, 'Previous'));
             expect(rows(page)).toHaveLength(FLOWS_PER_PAGE);
             expect(rows(page)[0].textContent).toContain(podName(0));
+            expect(page.shadowRoot!.activeElement).toBe(pagerButton(page, 'Next'));
         });
 
         test('sorts all entries before slicing a page', async () => {
@@ -2985,6 +3000,20 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
             expect(rows(page)[0].textContent).toContain(podName(FLOWS_PER_PAGE + 4));
         });
 
+        test('keeps rows with equal sort values on the same page across live batches', async () => {
+            const { page, send } = await mountLiveFlows();
+            const flows = makeFlows(FLOWS_PER_PAGE + 1);
+            await send(flows);
+            const protocol = Array.from(page.shadowRoot!.querySelectorAll('th')).find(th => th.textContent?.includes('Protocol'))!;
+            await click(page, protocol);
+            await click(page, pagerButton(page, 'Next'));
+            expect(rows(page)[0].textContent).toContain(podName(FLOWS_PER_PAGE));
+
+            // All flows use TCP. Refreshing the oldest moves it to the end of the store.
+            await send([flows[0]]);
+            expect(rows(page)[0].textContent).toContain(podName(FLOWS_PER_PAGE));
+        });
+
         test('has no pager when every entry fits on one page', async () => {
             const page = await mountFlows(makeFlows(FLOWS_PER_PAGE));
 
@@ -2993,18 +3022,11 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
         });
 
         test.each([1, 2])('stays on page %i when a live eviction removes the page being viewed', async remainingPages => {
-            let controller!: ReadableStreamDefaultController<Uint8Array>;
-            const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
-            const page = await mount(async () => new Response(stream));
+            const { page, send } = await mountLiveFlows();
             const lastRow = remainingPages * FLOWS_PER_PAGE;
             const firstRow = lastRow - FLOWS_PER_PAGE + 1;
             const count = lastRow + 1;
             (page as unknown as { _store: FlowStore })._store = new FlowStore(count);
-            async function send(flows: Flow[]) {
-                controller.enqueue(new TextEncoder().encode(flowEventChunk(flows)));
-                await vi.advanceTimersByTimeAsync(1000);
-                await page.updateComplete;
-            }
 
             await send(makeFlows(count));
             await filterBy(page, 'pod-');
@@ -3012,10 +3034,13 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
                 await click(page, pagerButton(page, 'Next'));
             }
             expect(rows(page)).toHaveLength(1);
+            pagerButton(page, 'Previous').focus();
 
             await send([makeFlow({ srcPod: 'other' })]);
             expect(rows(page)).toHaveLength(FLOWS_PER_PAGE);
             expect(pagerText(page)).toBe(remainingPages === 1 ? undefined : `${firstRow}–${lastRow} of ${lastRow}`);
+            expect(page.shadowRoot!.activeElement).toBe(remainingPages === 1
+                ? page.shadowRoot!.querySelector('.flow-filter-input') : pagerButton(page, 'Previous'));
 
             // The same connection now matches. Stay on the page the user was moved to.
             await send([makeFlow({ srcPod: 'pod-returned' })]);
@@ -3040,21 +3065,19 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
             expect(pagerText(page)!.startsWith('1–')).toBe(true);
         });
 
-        test('returns to the first page when the flows are cleared', async () => {
-            const encoder = new TextEncoder();
-            let controller!: ReadableStreamDefaultController<Uint8Array>;
-            const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
-            const page = await mount(async () => new Response(stream, { status: 200 }), { search: '/?namespace=ns-a' });
-            controller.enqueue(encoder.encode(flowEventChunk(makeFlows(FLOWS_PER_PAGE + 5))));
-            await vi.advanceTimersByTimeAsync(1000);
-            await page.updateComplete;
+        test('returns to the first page when flows are cleared and refilled in the Service Map', async () => {
+            const { page, send } = await mountLiveFlows();
+            const flows = makeFlows(FLOWS_PER_PAGE + 5);
+            await send(flows);
             await click(page, pagerButton(page, 'Next'));
+            page.viewMode = 'map';
+            await page.updateComplete;
 
             const clear = Array.from(page.shadowRoot!.querySelectorAll<HTMLElement>('antrea-button'))
                 .find(b => b.textContent?.trim() === 'Clear')!;
             await click(page, clear);
-            controller.enqueue(encoder.encode(flowEventChunk(makeFlows(FLOWS_PER_PAGE + 5))));
-            await vi.advanceTimersByTimeAsync(1000);
+            await send(flows);
+            page.viewMode = 'list';
             await page.updateComplete;
 
             expect(pagerText(page)!.startsWith('1–')).toBe(true);
@@ -5678,13 +5701,18 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         const rows = () => root.querySelectorAll('.edge-connection');
         expect(rows()).toHaveLength(25);
         expect(rows()[0].textContent).toContain('TCP/8000');
-        root.querySelector<HTMLButtonElement>('.connection-pages button:last-child')!.click();
+        const next = root.querySelector<HTMLButtonElement>('.connection-pages button:last-child')!;
+        next.focus();
+        next.click();
         await page.updateComplete;
         expect(rows()).toHaveLength(1);
         expect(rows()[0].textContent).toContain('TCP/8025');
+        expect(root.querySelector('.connection-pages [role="status"]')?.textContent).toBe('26–26 of 26');
+        expect(root.activeElement).toBe(root.querySelector('.connection-pages button:first-child'));
         await update(page, state, flows.slice(0, 2));
         expect(rows()).toHaveLength(2);
         expect(root.querySelector('.connection-pages')).toBeNull();
+        expect(root.activeElement).toBe(root.querySelector('.edge-details-close'));
     });
 
     test('counter updates retain edge widths and layout forces without DOM writes', async () => {

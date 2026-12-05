@@ -1183,6 +1183,17 @@ const BASE_COLUMNS: (FlowTableColumn & { field?: SortField })[] = [
     { key: 'flowType', field: 'flowType', label: 'Flow Type', render: e => flowTypeLabel[e.flow.k8s.flowType as FlowType] ?? 'Unknown' },
 ];
 
+function renderPager(start: number, pageSize: number, count: number, move: (step: number) => void) {
+    if (count <= pageSize) return nothing;
+    const end = Math.min(start + pageSize, count);
+    return html`
+        <div class="connection-pages">
+            <button type="button" ?disabled=${start === 0} @click=${() => move(-1)}>Previous</button>
+            <span role="status">${start + 1}–${end} of ${count}</span>
+            <button type="button" ?disabled=${end === count} @click=${() => move(1)}>Next</button>
+        </div>`;
+}
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export class AntreaFlowVisibilityPage extends SessionAwarePage {
@@ -1367,9 +1378,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         .connection-verdicts { display: grid; gap: 0.25rem; list-style: none; padding: 0; margin: 0.25rem 0 0; }
         .connection-outcome { color: var(--outcome-color); font-weight: 600; }
         .connection-pages {
-            display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;
-            margin-top: 0.75rem; font-size: 0.8125rem;
+            display: flex; justify-content: center; align-items: center; gap: 0.5rem; font-size: 0.8125rem;
         }
+        .edge-details .connection-pages { justify-content: space-between; margin-top: 0.75rem; }
         .edge-extra { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--antrea-color-border, #314351); }
         .warn { color: var(--antrea-color-warning, #f5a623); }
         .redacted { display: inline-flex; align-items: center; gap: 4px; color: var(--antrea-color-text-muted, #adbbc4); }
@@ -1751,6 +1762,19 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             } else {
                 this._selectedEdgeKey = null;
             }
+        }
+    }
+
+    protected override update(changed: Map<string, unknown>) {
+        // Disabling or removing a focused native button can send focus back to the document.
+        const button = this.shadowRoot?.activeElement?.closest<HTMLButtonElement>('.connection-pages button');
+        super.update(changed);
+        if (button && (button.disabled || !button.isConnected)) {
+            const target = this.renderRoot.querySelector<HTMLElement>('.connection-pages button:enabled')
+                ?? this.renderRoot.querySelector<HTMLElement>('.flow-filter-input, .edge-details .edge-details-close')
+                ?? this.renderRoot.querySelector<SVGSVGElement>('#graph-svg')
+                ?? this.renderRoot.querySelector<HTMLInputElement>('#observed-ns');
+            target?.focus();
         }
     }
 
@@ -3120,7 +3144,6 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     private _renderFlowList() {
         const sorted = this._filteredSortedFlows();
         const start = this._flowPage * FLOWS_PER_PAGE;
-        const end = Math.min(start + FLOWS_PER_PAGE, sorted.length);
         const onSort = (field: SortField) => {
             if (this._sortField === field) this._sortDir = this._sortDir === 'asc' ? 'desc' : 'asc';
             else { this._sortField = field; this._sortDir = 'asc'; }
@@ -3154,17 +3177,12 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                             <th part="table-header-cell" class=${col.field ? 'sortable' : ''} @click=${() => { if (col.field) onSort(col.field); }}>
                                 ${col.label}${col.field && this._sortField === col.field ? (this._sortDir === 'asc' ? ' ▲' : ' ▼') : ''}
                             </th>`)}</tr></thead>
-                        <tbody>${sorted.slice(start, end).map(entry => html`<tr>
+                        <tbody>${sorted.slice(start, start + FLOWS_PER_PAGE).map(entry => html`<tr>
                             ${columns.map(col => html`<td part="table-cell">${col.render(entry)}</td>`)}
                         </tr>`)}</tbody>
                     </table>
                 </div>
-                ${sorted.length > FLOWS_PER_PAGE ? html`
-                    <div class="connection-pages">
-                        <button type="button" ?disabled=${start === 0} @click=${() => this._flowPage--}>Previous</button>
-                        <span>${start + 1}–${end} of ${sorted.length}</span>
-                        <button type="button" ?disabled=${end === sorted.length} @click=${() => this._flowPage++}>Next</button>
-                    </div>` : nothing}
+                ${renderPager(start, FLOWS_PER_PAGE, sorted.length, step => { this._flowPage += step; })}
             </div>
         `;
     }
@@ -3182,8 +3200,12 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         // once per comparison.
         const sign = this._sortDir === 'asc' ? 1 : -1;
         const sorted = entries.map(entry => ({ entry, key: sortValue(entry, this._sortField) }))
-            .sort((a, b) => sign * (typeof a.key === 'number' && typeof b.key === 'number'
-                ? a.key - b.key : String(a.key).localeCompare(String(b.key))))
+            .sort((a, b) => {
+                const order = typeof a.key === 'number' && typeof b.key === 'number'
+                    ? a.key - b.key : String(a.key).localeCompare(String(b.key));
+                // Refreshing a connection moves it to the end of the store, even if its sort value is unchanged.
+                return sign * order || a.entry.key.localeCompare(b.entry.key);
+            })
             .map(k => k.entry);
         this._sortedFlows = { entries: this._entries, text, field: this._sortField, dir: this._sortDir, sorted };
         return sorted;
@@ -3526,7 +3548,6 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         if (!edge) return nothing;
         const count = edge.connections.length;
         const start = this._connectionPage * CONNECTIONS_PER_PAGE;
-        const end = Math.min(start + CONNECTIONS_PER_PAGE, count);
         return html`
             <section class="edge-details" aria-label="Edge details"
                 @keydown=${(e: KeyboardEvent) => { if (e.key === 'Escape') void this._closeEdgeDetails(); }}>
@@ -3538,14 +3559,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                     <div>${formatBytes(edge.totalBytesForward)} forward · ${formatBytes(edge.totalBytesReverse)} reverse</div>
                     ${this._following && edge.bitRate > 0 ? html`<div><strong>Bit Rate:</strong> ${formatBitRate(edge.bitRate)}</div>` : nothing}
                 </div>
-                ${count > CONNECTIONS_PER_PAGE ? html`
-                    <div class="connection-pages">
-                        <button type="button" ?disabled=${start === 0} @click=${() => this._connectionPage--}>Previous</button>
-                        <span>${start + 1}–${end} of ${count}</span>
-                        <button type="button" ?disabled=${end === count} @click=${() => this._connectionPage++}>Next</button>
-                    </div>` : nothing}
+                ${renderPager(start, CONNECTIONS_PER_PAGE, count, step => { this._connectionPage += step; })}
                 <ul class="edge-connections" aria-label="Connections">
-                    ${edge.connections.slice(start, end).map(entry => this._renderConnection(entry))}
+                    ${edge.connections.slice(start, start + CONNECTIONS_PER_PAGE).map(entry => this._renderConnection(entry))}
                 </ul>
                 ${this._renderEdgeExtra(edge)}
             </section>
