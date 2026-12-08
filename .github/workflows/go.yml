@@ -58,6 +58,21 @@ jobs:
       run: |
         make check-copyright
 
+  flowpb:
+    name: Check generated protobuf bindings
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check-out code
+      uses: actions/checkout@v7
+    - name: Set up Go using version from .go-version
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: '.go-version'
+    - name: Regenerate pkg/flowpb and check that it is unchanged
+      run: |
+        make update-flowpb
+        git diff --exit-code pkg/flowpb || (echo "pkg/flowpb does not match what 'make update-flowpb' generates from pkg/flowpb/UPSTREAM_SHA; run it and commit the changes"; exit 1)
+
   golangci:
     name: Run golangci-lint
     runs-on: ubuntu-latest
