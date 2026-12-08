@@ -116,17 +116,13 @@ for f in "${GENERATED[@]}"; do
 done
 echo "${ANTREA_SHA}" > "${GEN}/UPSTREAM_SHA"
 
-# Stage next to the targets so that each replacement is a rename within one directory,
-# then drop bindings that the protos no longer produce.
+# Stage next to the targets so that each replacement is a rename within one directory.
 mkdir -p "${OUT}"
 for f in "${GENERATED[@]}" UPSTREAM_SHA; do
   cp "${GEN}/${f}" "${OUT}/.${f}.new"
 done
 for f in "${GENERATED[@]}" UPSTREAM_SHA; do
   mv -f "${OUT}/.${f}.new" "${OUT}/${f}"
-done
-for f in "${OUT}"/*.pb.go; do
-  [[ -e "${GEN}/$(basename "${f}")" ]] || rm -f "${f}"
 done
 
 echo "flowpb regenerated from antrea-io/antrea@${ANTREA_SHA}"
