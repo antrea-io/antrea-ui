@@ -20,18 +20,22 @@ Aggregator's. As a result, the generated files differ from upstream's own in the
 `go_package` bytes of the embedded descriptor and, possibly, in the formatting of
 doc comments.
 
-To move to another upstream revision, run [`hack/update-flowpb.sh`](../../hack/update-flowpb.sh)
-with the revision, which must be a full commit SHA unless `ANTREA_DIR` points to a
-local Antrea checkout:
+To move to another upstream revision, run `make update-flowpb` with the revision, which
+must be a full commit SHA unless `ANTREA_DIR` points to a local Antrea checkout:
 
 ```sh
-hack/update-flowpb.sh <antrea-commit-sha>
+make update-flowpb FLOWPB_REF=<antrea-commit-sha>
 ```
 
-It regenerates the three files and rewrites `UPSTREAM_SHA` only if every step
-succeeds. Without an argument it regenerates from the revision in `UPSTREAM_SHA`.
-The script requires the `protoc` and plugin versions that Antrea uses; its header
-lists them and says where to get them. Review the diff of the generated files
+The target installs the `protoc` and plugin versions that Antrea uses into `.flowpb-bin/`
+(git-ignored; it needs `curl` and `unzip`), then runs
+[`hack/update-flowpb.sh`](../../hack/update-flowpb.sh) with them first on `PATH`. The
+versions are defined in the script, whose header says where they come from. Without
+`FLOWPB_REF` it regenerates from the revision in `UPSTREAM_SHA`. The script regenerates
+the three files and rewrites `UPSTREAM_SHA` only if every step succeeds, and it can also
+be run directly with its own `protoc` and plugins on `PATH`. CI runs
+`make update-flowpb` and fails if the checked-in files change, so a bump of
+`UPSTREAM_SHA` must come with regenerated bindings. Review the diff of the generated files
 together with the upstream proto changes between the old and the new `UPSTREAM_SHA`.
 
 ## Flow source contract
