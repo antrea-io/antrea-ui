@@ -7,7 +7,7 @@
     "antrea-ui-plugin-sdk"
   ],
   "resolutions": {
-    "@hpcc-js/wasm": "2.36.0",
+    "@hpcc-js/wasm": "2.38.0",
     "postcss": "8.5.34"
   },
   "packageManager": "yarn@4.19.0"
