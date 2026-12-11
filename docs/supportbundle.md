@@ -175,9 +175,14 @@ Exactly one of `https` and `apiServer` must be set. An `https` source may set at
 most one of `caData` and `caConfigMap`. `caConfigMap` selects a ConfigMap in the
 release namespace, which you create, e.g. with `kubectl create configmap foo-ca
 -n <release-namespace> --from-file=ca.crt`. The chart mounts it into the backend
-container, which reads it once at startup: a missing ConfigMap or key, or a key
-with no valid PEM certificate, fails the backend's startup, and a CA that
-changes afterwards only takes effect once the backend restarts.
+container as an optional directory volume, so it may be created after the
+backend starts. The backend reads the mounted file at each collection from
+that source. A new or rotated CA takes effect without a restart once the
+kubelet refreshes the mounted ConfigMap, typically within a minute or two.
+Until a first valid CA is mounted, only that source fails; the others are
+unaffected. A missing file or one with no valid PEM certificate leaves the
+last valid CA in use: deleting the ConfigMap does not revoke trust in it.
+Each collection keeps the CA it started with for all its requests.
 `insecureSkipVerify` is for development only, and logs a warning at startup. As
 for a plugin's source, `antrea-ui-admin` must be granted access to an
 `apiServer` source, through an aggregated ClusterRole (see

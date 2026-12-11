@@ -27,6 +27,8 @@
 #   ci/e2e-supportbundle.sh build              # build the source's image
 #   ci/e2e-supportbundle.sh configure-cluster  # run BEFORE installing Antrea UI
 #   ci/e2e-supportbundle.sh values-file        # print the chart values file to install with
+#   ci/e2e-supportbundle.sh publish-ca         # publish after observing the missing CA
+#   ci/e2e-supportbundle.sh rotate-ca          # rotate the source certificate and mounted CA
 #   ci/e2e-supportbundle.sh clean
 
 set -eo pipefail
@@ -181,14 +183,11 @@ EOF
 
     e2e_wait_for_apiservice "${NAMESPACE}" "${NAME}" "${VERSION}.${GROUP}"
 
-    log "Publishing the CA as ConfigMap ${CA_CONFIGMAP} in ${RELEASE_NAMESPACE}"
-    kubectl create configmap "${CA_CONFIGMAP}" --namespace "${RELEASE_NAMESPACE}" \
-        --from-file=ca.crt="${WORK_DIR}/ca.crt" \
-        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-
     log "Writing ${VALUES_FILE}"
     {
         echo "supportBundle:"
+        # Polling while the kubelet refreshes the CA must not exhaust the collection rate limit.
+        echo "  maxBundlesPerHour: -1"
         echo "  extraSources:"
         echo "    - name: ${EXTRA_SOURCE_NAME}"
         echo "      https:"
@@ -196,6 +195,29 @@ EOF
         echo "        caConfigMap:"
         echo "          name: ${CA_CONFIGMAP}"
     } > "${VALUES_FILE}"
+}
+
+# Keep the CA absent until the test has observed an isolated source failure.
+function publish_ca() {
+    log "Publishing the CA as ConfigMap ${CA_CONFIGMAP} in ${RELEASE_NAMESPACE}"
+    kubectl create configmap "${CA_CONFIGMAP}" --namespace "${RELEASE_NAMESPACE}" \
+        --from-file=ca.crt="${WORK_DIR}/ca.crt" \
+        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+}
+
+function rotate_ca() {
+    e2e_generate_ca_and_cert "${WORK_DIR}" "antrea-ui-e2e-supportbundle-ca" "${SERVICE_HOSTNAME}"
+    kubectl create secret tls "${NAME}-tls" --namespace "${NAMESPACE}" \
+        --cert="${WORK_DIR}/tls.crt" --key="${WORK_DIR}/tls.key" \
+        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    local ca_bundle
+    ca_bundle=$(base64 < "${WORK_DIR}/ca.crt" | tr -d '\n')
+    kubectl patch apiservice "${VERSION}.${GROUP}" --type=merge \
+        -p "{\"spec\":{\"caBundle\":\"${ca_bundle}\"}}"
+    # The fixture server reads its certificate at startup. Only the source restarts.
+    kubectl rollout restart --namespace "${NAMESPACE}" "deployment/${NAME}"
+    e2e_wait_for_apiservice "${NAMESPACE}" "${NAME}" "${VERSION}.${GROUP}"
+    publish_ca
 }
 
 function values_file() {
@@ -218,9 +240,11 @@ case "${1:-}" in
     build) build ;;
     configure-cluster) configure_cluster ;;
     values-file) values_file ;;
+    publish-ca) publish_ca ;;
+    rotate-ca) rotate_ca ;;
     clean) clean ;;
     *)
-        echo "Usage: $0 {build|configure-cluster|values-file|clean}" >&2
+        echo "Usage: $0 {build|configure-cluster|values-file|publish-ca|rotate-ca|clean}" >&2
         exit 1
         ;;
 esac

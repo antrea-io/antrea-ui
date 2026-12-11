@@ -18,11 +18,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,10 +32,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 
 	"github.com/go-logr/logr/testr"
+	"github.com/madflojo/testcerts"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -41,9 +46,8 @@ import (
 	serverconfig "antrea.io/antrea-ui/pkg/config/server"
 )
 
-// These tests talk to a real TLS server, which a synctest bubble cannot host, so they exercise
-// connect and single protocol calls rather than a whole collection: what matters here is what
-// reaches the source.
+// These tests exercise connect and single protocol calls rather than a whole collection: what
+// matters here is what reaches the source.
 
 type receivedRequest struct {
 	method     string
@@ -257,30 +261,102 @@ func TestHTTPSSourceVerifiesServerCertificate(t *testing.T) {
 }
 
 func TestHTTPSSourceCAFile(t *testing.T) {
-	srv, received := newTLSSourceServer(t)
-	caFile := filepath.Join(t.TempDir(), "ca.crt")
-	require.NoError(t, os.WriteFile(caFile, []byte(httpsConfig(srv).CAData), 0o600))
-	config := httpsConfig(srv)
-	config.CAData = ""
-	config.CAFile = caFile
-	s, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
-	require.NoError(t, err)
-	require.NoError(t, createOnce(t, s))
-	assert.Len(t, received(), 1)
+	synctest.Test(t, func(t *testing.T) {
+		var certificate atomic.Pointer[tls.Certificate]
+		newCertificate := func() []byte {
+			certPEM, keyPEM, err := testcerts.GenerateCerts("localhost")
+			require.NoError(t, err)
+			cert, err := tls.X509KeyPair(certPEM, keyPEM)
+			require.NoError(t, err)
+			certificate.Store(&cert)
+			return certPEM
+		}
+		ca := newCertificate()
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				w.WriteHeader(http.StatusAccepted)
+			}
+			_ = json.NewEncoder(w).Encode(sourceBundle("remote-1", apisv1.SupportBundleStatusCollected, ""))
+		}))
+		srv.TLS = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return certificate.Load(), nil }}
+		caFile := filepath.Join(t.TempDir(), "ca.crt")
+		config := &serverconfig.SupportBundleHTTPSSource{URL: "https://localhost/api/v1", CAFile: caFile, ServerName: "localhost"}
+		s, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
+		require.NoError(t, err, "an absent CA must not prevent backend startup")
+		// Use the server's in-memory TLS listener, but let the source transport perform
+		// the TLS handshake with its own verification settings.
+		dialTLS := srv.Client().Transport.(*http.Transport).DialTLSContext
+		s.transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dialTLS(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return conn.(*tls.Conn).NetConn(), nil
+		}
+		unavailable := s.connect(testCollection)
+		require.ErrorContains(t, createOnce(t, s), "CA not available: caFile "+caFile)
+		for _, invalid := range []string{"", "invalid PEM"} {
+			require.NoError(t, os.WriteFile(caFile, []byte(invalid), 0o600))
+			_, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
+			require.NoError(t, err, "an invalid CA file must not prevent backend startup")
+			err = createOnce(t, s)
+			require.ErrorContains(t, err, "CA not available: caFile "+caFile)
+			require.ErrorContains(t, err, "no valid PEM certificate")
+		}
 
-	t.Run("missing file", func(t *testing.T) {
-		config.CAFile = filepath.Join(t.TempDir(), "ca.crt")
-		_, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
-		assert.ErrorContains(t, err, "failed to read caFile")
-	})
+		require.NoError(t, os.WriteFile(caFile, ca, 0o600))
+		require.NoError(t, createOnce(t, s))
+		first := s.connect(testCollection)
+		assert.Same(t, first.client.Transport, s.connect(testCollection).client.Transport, "unchanged bytes reuse the transport")
+		firstTransport := first.client.Transport.(*http.Transport)
+		assert.Equal(t, uint16(tls.VersionTLS12), firstTransport.TLSClientConfig.MinVersion)
+		assert.Equal(t, "localhost", firstTransport.TLSClientConfig.ServerName)
+		p := &protocolClient{conn: unavailable, maxBytes: 1024}
+		_, _, err = p.create(t.Context(), &apisv1.SupportBundleRequest{})
+		require.ErrorContains(t, err, "CA not available", "a collection keeps its initial transport")
 
-	// An empty file must not fall back to the system trust store.
-	t.Run("empty file", func(t *testing.T) {
-		config.CAFile = filepath.Join(t.TempDir(), "ca.crt")
-		require.NoError(t, os.WriteFile(config.CAFile, nil, 0o600))
-		_, err := newHTTPSSource(testr.New(t), "foo", config, newFakeTokenSource("foo"))
-		assert.ErrorContains(t, err, "holds no valid PEM certificate")
+		oldCert := certificate.Load()
+		require.NoError(t, os.WriteFile(caFile, newCertificate(), 0o600))
+		first.client.CloseIdleConnections()
+		// Concurrent collections must all see the same newly loaded CA.
+		results := make(chan error, 8)
+		for range cap(results) {
+			go func() {
+				p := &protocolClient{conn: s.connect(testCollection), maxBytes: 1024}
+				_, _, err := p.create(t.Context(), &apisv1.SupportBundleRequest{})
+				results <- err
+			}()
+		}
+		for range cap(results) {
+			require.NoError(t, <-results)
+		}
+		second := s.connect(testCollection)
+		assert.NotSame(t, first.client.Transport, second.client.Transport)
+		p = &protocolClient{conn: first, maxBytes: 1024}
+		_, _, err = p.status(t.Context(), "remote-1")
+		require.ErrorContains(t, err, "certificate", "an existing collection must retain the old CA")
+
+		require.NoError(t, os.Remove(caFile))
+		require.NoError(t, createOnce(t, s), "a removed file keeps the last valid CA")
+		for _, invalid := range []string{"", "invalid PEM"} {
+			require.NoError(t, os.WriteFile(caFile, []byte(invalid), 0o600))
+			require.NoError(t, createOnce(t, s), "an invalid replacement keeps the last valid CA")
+			assert.Same(t, second.client.Transport, s.connect(testCollection).client.Transport)
+		}
+
+		certificate.Store(oldCert)
+		second.client.CloseIdleConnections()
+		require.ErrorContains(t, createOnce(t, s), "certificate", "the new CA must not trust the old certificate")
+		_, _, err = p.status(t.Context(), "remote-1")
+		require.NoError(t, err, "the first collection still trusts its original CA")
 	})
+}
+
+func TestHTTPSSourceInvalidCAData(t *testing.T) {
+	_, err := newHTTPSSource(testr.New(t), "foo", &serverconfig.SupportBundleHTTPSSource{
+		URL: "https://foo.example.com", CAData: "invalid PEM",
+	}, newFakeTokenSource("foo"))
+	require.ErrorContains(t, err, "caData holds no valid PEM certificate")
 }
 
 func TestHTTPSSourceServerName(t *testing.T) {

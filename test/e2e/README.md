@@ -70,3 +70,13 @@ kind load docker-image antrea/antrea-ui-e2e-supportbundle-source:latest
 ci/e2e-supportbundle.sh configure-cluster
 helm install ... -f "$(ci/e2e-supportbundle.sh values-file)" ./build/charts/antrea-ui
 ```
+
+The fixture leaves the HTTPS source CA absent at backend startup. `TestSupportBundle`
+checks that only that source fails on the initial run. Every run deletes and republishes
+the CA ConfigMap in the release namespace, then rotates the CA and the source's serving
+certificate. Publication is recorded on the backend Pod before the CA is created, so
+an interrupted run can be repeated without asserting an unavailable CA on a Pod that
+may already trust one. Subsequent collections must succeed within three minutes of
+publication (allowing for kubelet volume refresh), with the same backend Pod and
+restart count. The test invokes the fixture's `publish-ca` and `rotate-ca` commands on
+the machine where `configure-cluster` ran.
