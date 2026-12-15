@@ -217,7 +217,8 @@ export function SupportBundlePage() {
 // The permissions a Namespace-aware plugin page or tab declares in `requires`, which the picker
 // judges the cluster-wide verdict by when the plugin passes none of its own.
 function declaredScopeResources(access?: readonly PluginAccessRequirement[]): NamespaceScopeResources | undefined {
-    const declared = access?.find(requirement => requirement.namespaceScope)?.resources;
+    // A tab may declare scope without resources and inherit them from its route.
+    const declared = access?.find(requirement => requirement.namespaceScope && requirement.resources)?.resources;
     // Namespace-aware declarations accept only an array or anyOf; registration rejects allOf.
     return Array.isArray(declared) || declared && 'anyOf' in declared ? declared : undefined;
 }

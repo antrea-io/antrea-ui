@@ -322,7 +322,12 @@ describe('OverviewPage', () => {
             expect(el.locationSearch).toBe('?tab=security&namespace=ns-a');
         });
 
-        test.each(['allowed', 'denied', 'unknown'] as const)('uses the tab declaration for a %s verdict when resources are omitted', async verdict => {
+        test.each([
+            { verdict: 'allowed', inherited: false },
+            { verdict: 'denied', inherited: false },
+            { verdict: 'unknown', inherited: false },
+            { verdict: 'denied', inherited: true },
+        ] as const)('uses declared resources for a $verdict verdict (inherited = $inherited)', async ({ verdict, inherited }) => {
             const form = (verdict === 'denied' ? 'anyOf' : 'headless') as 'anyOf' | 'headless';
             class PickerTabElement extends HTMLElement {
                 private readonly scope = document.createElement('antrea-namespace-scope');
@@ -333,7 +338,7 @@ describe('OverviewPage', () => {
                 set locationSearch(search: string) { this.scope.locationSearch = search; }
                 get picker() { return this.scope; }
             }
-            const tag = `antrea-test-picker-tab-${verdict}`;
+            const tag = `antrea-test-picker-tab-${verdict}-${inherited}`;
             customElements.define(tag, PickerTabElement);
             const access: AccessSummary = {
                 ...granted, namespaces: ['ns-a'],
@@ -345,7 +350,11 @@ describe('OverviewPage', () => {
             const pods = [{ group: '', resource: 'pods', verb: 'list' }];
             const tab: LandingPageTab = {
                 id: 'picker', label: 'Picker', tag,
-                access: [{ namespaceScope: true, resources: form === 'anyOf' ? { anyOf: pods } : pods }],
+                access: [
+                    // A path tab can declare scope itself and inherit resources from its route.
+                    ...(inherited ? [{ namespaceScope: true }] : []),
+                    { namespaceScope: true, resources: form === 'anyOf' ? { anyOf: pods } : pods },
+                ],
             };
             renderOverview({ summary: access, tabs: [tab], entry: '/overview?tab=picker' });
             await waitFor(() => expect(document.querySelector(tag)).not.toBeNull());

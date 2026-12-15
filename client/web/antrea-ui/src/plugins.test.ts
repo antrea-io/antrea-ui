@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { nodeCardRegistry, loadPlugins, isCompatible, isValidRange, getIncompatiblePlugins, incompatiblePluginMessage, dedupeByPath, getPluginRoutes, getPluginSidebarEntries, resolveParentPaths, getLandingPageTabs, publishPluginAccess, type PluginManifest, type PluginRoute, type PluginSidebarEntry, type LandingPageTab } from './plugins';
+import { nodeCardRegistry, loadPlugins, isCompatible, isValidRange, getIncompatiblePlugins, incompatiblePluginMessage, dedupeByPath, getPluginRoutes, getPluginSidebarEntries, resolveParentPaths, getLandingPageTabs, publishPluginAccess, type PluginManifest, type PluginRoute, type PluginSidebarEntry } from './plugins';
 import { allowsPluginItem, type AccessSummary } from '@antrea/ui-components';
 
 // The shell version loadPlugins() matches compatibleAntreaUI against; a prerelease version, to
@@ -228,7 +228,7 @@ describe('getPluginRoutes / window.__antreaPluginHost', () => {
 
 describe('getLandingPageTabs / window.__antreaPluginHost', () => {
     test('registerLandingPageTab makes the tab show up in getLandingPageTabs', () => {
-        const tab: LandingPageTab = { id: 'security-test-registration', label: 'Security', tag: 'antrea-security-test-registration' };
+        const tab = { id: 'security-test-registration', label: 'Security', tag: 'antrea-security-test-registration' };
         window.__antreaPluginHost!.registerLandingPageTab(tab);
 
         expect(getLandingPageTabs()).toContainEqual(tab);
@@ -249,6 +249,56 @@ describe('getLandingPageTabs / window.__antreaPluginHost', () => {
 
         expect(getLandingPageTabs().filter(t => t.id === 'dup-tab')).toEqual([{ id: 'dup-tab', label: 'First', tag: 'antrea-first' }]);
         expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('already claimed by another plugin'));
+    });
+
+    test('a tab naming a route by path is resolved to the route\'s tag and inherits its requirements', () => {
+        window.__antreaPluginHost!.registerRoute({ path: '/plugin/tab-page', tag: 'antrea-tab-page', requires: { clusterAdmin: true } });
+        window.__antreaPluginHost!.registerLandingPageTab({ id: 'tab-by-path', label: 'By path', path: 'plugin/tab-page' });
+
+        const tab = getLandingPageTabs().find(t => t.id === 'tab-by-path');
+        expect(tab).toMatchObject({ tag: 'antrea-tab-page', path: 'plugin/tab-page' });
+        expect(tab?.access).toEqual([{ clusterAdmin: true }]);
+    });
+
+    test('a path tab keeps its own requirements first, followed by the route requirements', () => {
+        const tabRequirement = { namespaceScope: true, resources: [{ group: '', resource: 'pods', verb: 'list' }] };
+        const routeRequirement = { namespaceScope: true, resources: [{ group: '', resource: 'services', verb: 'list' }] };
+        const path = '/plugin/scoped-tab';
+        window.__antreaPluginHost!.registerRoute({ path, tag: 'antrea-scoped-page', requires: routeRequirement });
+        window.__antreaPluginHost!.registerLandingPageTab({ id: 'scoped-tab', label: 'Scoped', path, requires: tabRequirement });
+
+        expect(getLandingPageTabs().find(t => t.id === 'scoped-tab')?.access).toEqual([tabRequirement, routeRequirement]);
+    });
+
+    test('a tab naming a path no route serves is dropped', () => {
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        window.__antreaPluginHost!.registerLandingPageTab({ id: 'tab-unknown-path', label: 'Unknown', path: '/plugin/nowhere' });
+
+        expect(getLandingPageTabs().find(t => t.id === 'tab-unknown-path')).toBeUndefined();
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('no plugin route serves'));
+    });
+
+    test('malformed JavaScript registrations do not prevent later tabs from loading', () => {
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const host = window.__antreaPluginHost!;
+        host.registerLandingPageTab({ id: 'bad-path', label: 'Number', path: 42 } as never);
+        host.registerLandingPageTab({ id: 'null-path', label: 'Null', tag: 'antrea-x', path: null } as never);
+        host.registerLandingPageTab({ id: 'bad-tag', label: 'Object', tag: {} } as never);
+        const valid = { id: 'bad-path', label: 'Valid', tag: 'antrea-valid' };
+        host.registerLandingPageTab(valid);
+
+        expect(getLandingPageTabs().filter(t => ['bad-path', 'null-path', 'bad-tag'].includes(t.id))).toEqual([valid]);
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('"bad-path" must set exactly one'));
+    });
+
+    test('a tab naming neither or both of tag and path is dropped', () => {
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        window.__antreaPluginHost!.registerLandingPageTab({ id: 'tab-neither', label: 'Neither' } as never);
+        window.__antreaPluginHost!.registerLandingPageTab({ id: 'tab-both', label: 'Both', tag: 'antrea-x', path: '/plugin/tab-page' } as never);
+
+        expect(getLandingPageTabs().filter(t => t.id === 'tab-neither' || t.id === 'tab-both')).toEqual([]);
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('"tab-neither" must set exactly one'));
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('"tab-both" must set exactly one'));
     });
 });
 

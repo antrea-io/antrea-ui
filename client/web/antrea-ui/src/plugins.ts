@@ -69,7 +69,11 @@ export type PluginRoute = SdkPluginRoute & Gated;
 // `namespaceAware` is a property of the page, not of the entry: whether the route at the entry's
 // pathname declares `namespaceScope`. The entry's own `requires` only gates it.
 export type PluginSidebarEntry = SdkPluginSidebarEntry & Gated & { namespaceAware?: boolean };
-export type LandingPageTab = SdkLandingPageTab & Gated;
+// A tab named by `path` is resolved by getLandingPageTabs() into its route's `tag`, so
+// the rest of the host sees a `tag` whichever way the plugin named it.
+export type LandingPageTab = Omit<SdkLandingPageTab, 'tag' | 'path'> & Gated & { tag: string; path?: string };
+// What a plugin registers: `tag` or `path`, validated and resolved by getLandingPageTabs().
+type RegisteredLandingPageTab = SdkLandingPageTab & Gated;
 
 function gated<T extends { requires?: PluginAccessRequirement }>(item: T, what: string): T & Gated {
     const access = parseAccessRequirements(item.requires, what);
@@ -86,7 +90,7 @@ const pluginSidebarEntries: PluginSidebarEntry[] = [];
 export const nodeCardRegistry = createNodeCardRegistry();
 const edgeExtraRenderers: EdgeExtraRenderer[] = [];
 const flowTableColumnsProcessors: FlowTableColumnsProcessor[] = [];
-const pluginLandingPageTabs: LandingPageTab[] = [];
+const pluginLandingPageTabs: RegisteredLandingPageTab[] = [];
 
 declare global {
     interface Window { __antreaPluginHost?: AntreaPluginHost; }
@@ -202,10 +206,13 @@ export function getPluginSidebarEntries(): PluginSidebarEntry[] {
     });
 }
 
-// A sibling to dedupeByPath, keyed by `id` instead of `path`: landing page tabs have no path of
-// their own (they're a sub-tab within the /overview route, not a route), so they need their own
-// reserved-id set rather than RESERVED_PATHS/RESERVED_PREFIX.
-function dedupeLandingPageTabs(items: LandingPageTab[]): LandingPageTab[] {
+// A sibling to dedupeByPath, keyed by `id` instead of `path`: landing page tabs are a sub-tab
+// within the /overview route, not a route, so they need their own reserved-id set rather than
+// RESERVED_PATHS/RESERVED_PREFIX. A tab names its content by `tag` or by the `path` of a plugin
+// route, which is resolved into that route's `tag`, and whose `requires` the tab inherits, as a
+// sidebar entry does: gating a page must hide its tab too.
+function dedupeLandingPageTabs(items: RegisteredLandingPageTab[]): LandingPageTab[] {
+    const routes = new Map(getPluginRoutes().map(route => [stripLeadingSlash(route.path), route]));
     const seenIds = new Set<string>();
     const kept: LandingPageTab[] = [];
     for (const item of items) {
@@ -217,8 +224,24 @@ function dedupeLandingPageTabs(items: LandingPageTab[]): LandingPageTab[] {
             console.error(`plugin landing page tab id "${item.id}" is already claimed by another plugin, dropping it`);
             continue;
         }
+        // JavaScript plugins can pass values outside the SDK's tag/path union.
+        let tab: LandingPageTab;
+        if (typeof item.tag === 'string' && item.tag.trim() && item.path === undefined) {
+            tab = item;
+        } else if (typeof item.path === 'string' && item.path.trim() && item.tag === undefined) {
+            const route = routes.get(stripLeadingSlash(item.path));
+            if (!route) {
+                console.error(`plugin landing page tab "${item.id}" names path "${item.path}", which no plugin route serves, dropping it`);
+                continue;
+            }
+            const access = [...(item.access ?? []), ...(route.access ?? [])];
+            tab = { ...item, tag: route.tag, ...(access.length > 0 && { access }) };
+        } else {
+            console.error(`plugin landing page tab "${item.id}" must set exactly one of "tag" and "path" to a non-empty string, dropping it`);
+            continue;
+        }
         seenIds.add(item.id);
-        kept.push(item);
+        kept.push(tab);
     }
     return kept;
 }
