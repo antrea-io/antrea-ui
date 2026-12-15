@@ -190,7 +190,7 @@ type Flow struct {
 const (
 	// FlowCountersTotals means each record carries the connection's cumulative counters.
 	FlowCountersTotals = "totals"
-	// FlowCountersDeltas means records carry delta counters only, the traffic since the previous
+	// FlowCountersDeltas means the client uses delta counters, the traffic since the previous
 	// report of the connection, so a client sums them. A source configured this way must follow
 	// the rules of the flow source contract in pkg/flowpb/README.md.
 	FlowCountersDeltas = "deltas"
@@ -206,7 +206,9 @@ type FlowStreamEvent struct {
 	// FlowCountersDeltas, as configured for it, since FlowStreamService offers no way to discover
 	// it. pkg/handlers/flowstream.RoutedSubscriber sets it on every event, and the SSE handler
 	// sends it with each "flow" event.
-	Counters string `json:"counters,omitempty"`
+	Counters         string `json:"counters,omitempty"`
+	ExportIntervalMs int64  `json:"exportIntervalMs,omitempty"`
+	RateWindowMs     int64  `json:"rateWindowMs,omitempty"`
 	// Truncated is set internally, never serialized, on the event in which a finite query's
 	// source delivered the record beyond the result limit, which was dropped from Flows.
 	Truncated bool `json:"-"`

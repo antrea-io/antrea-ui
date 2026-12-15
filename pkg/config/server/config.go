@@ -109,8 +109,10 @@ type FlowSourceConfig struct {
 	Capabilities []string
 	// Counters is how the source reports traffic: apisv1.FlowCountersTotals, the default when
 	// empty, or apisv1.FlowCountersDeltas. FlowStreamService offers no way to discover it.
-	Counters string
-	Address  string
+	Counters       string
+	ExportInterval *time.Duration
+	RateWindow     *time.Duration
+	Address        string
 	// CAConfigMap is the name of the ConfigMap (in Namespace) containing the CA
 	// certificate (key: ca.crt) used to verify the FlowStreamService server cert. The backend
 	// watches it: it starts without it, flow requests fail until it exists, and the connections
@@ -130,6 +132,18 @@ type FlowSourceConfig struct {
 	// InsecureSkipVerify disables TLS server certificate verification.
 	// This should only be used for development/testing and must never be enabled in production.
 	InsecureSkipVerify bool
+}
+
+// RateIntervals returns the export cadence and averaging window for live delta records.
+func (c *FlowSourceConfig) RateIntervals() (time.Duration, time.Duration) {
+	interval, window := time.Minute, 2*time.Minute
+	if c.ExportInterval != nil {
+		interval = *c.ExportInterval
+	}
+	if c.RateWindow != nil {
+		window = *c.RateWindow
+	}
+	return interval, window
 }
 
 // HasCapability reports whether the source declares the given capability.
@@ -423,6 +437,10 @@ func validateFlowSources(sources []FlowSourceConfig) error {
 		if source.Counters != "" && source.Counters != apisv1.FlowCountersTotals && source.Counters != apisv1.FlowCountersDeltas {
 			return fmt.Errorf("flowSources[%d] (%s) has unknown counters %q: must be %q or %q",
 				i, source.Name, source.Counters, apisv1.FlowCountersTotals, apisv1.FlowCountersDeltas)
+		}
+		interval, window := source.RateIntervals()
+		if interval.Milliseconds() <= 0 || window.Milliseconds() <= interval.Milliseconds() {
+			return fmt.Errorf("flowSources[%d] (%s) requires rateWindow > exportInterval > 0 in milliseconds", i, source.Name)
 		}
 		if source.CAConfigMap != "" && len(validation.IsDNS1123Label(source.Namespace)) != 0 {
 			return fmt.Errorf("flowSources[%d] (%s) namespace must be a valid Kubernetes namespace name (DNS-1123 label) when caConfigMap is set", i, source.Name)

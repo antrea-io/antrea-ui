@@ -74,7 +74,7 @@ must:
 A source reports traffic in one of two ways, which the configuration declares
 as `counters`, since `FlowStreamService` offers no way to discover it. With
 `totals`, the default, each record carries the connection's cumulative
-`octet_total_count` and `packet_total_count`, as the Flow Aggregator's do, and
+`octet_total_count` and `packet_total_count`, and
 the UI shows those of a connection's latest record. With `deltas`, the UI sums
 the delta counters of every record it receives for a connection key, in either
 direction, and shows the sums as the totals. A `deltas` source must:
@@ -82,19 +82,51 @@ direction, and shows the sums as the totals. A `deltas` source must:
 - Give the delta counters their IPFIX meaning (`octetDeltaCount` and
   `packetDeltaCount`, IEs 1 and 2, and their reverse IEs under enterprise
   29305): the traffic since the previous report of the connection.
-- Send each record at most once in a stream. Records may arrive in any order
+- Send each record at most once between reconnects. Records may arrive in any order
   and need not carry totals.
 - Report an inter-Node connection once, not separately from its source Node
   and its destination Node, unless it correlates the two reports into one
   record as the Flow Aggregator does.
 
-Otherwise a record is counted twice. The sums cover the records the UI
-received: those within a finite query's `since` and `max_count`, or those of a
-live stream since it last connected, since a stream that reconnects may be
-sent records again. A connection the UI evicts when its store is full loses its
-sum, so if it comes back it shows only what it sent since, and the UI warns
-that totals may be partial. The connection key leaves out the source port, so
-the sums also cover every connection that shares the rest of the key.
+Duplicate records inflate the sums. In a finite query, `since` selects
+records with `end_ts >= since` and `max_count` limits how many are returned.
+The UI adds each returned delta in full, including any traffic before
+`since`. Live sums include all records received since the stream last
+connected, including buffered records from before that connection. If the
+store evicts a group, only records received after eviction contribute to
+its new sums. The UI warns that totals may be partial.
+
+The connection key leaves out the source port, so the sums cover every
+connection that shares the rest of the key.
+
+For connection counts, keep `start_ts` and the source port stable across all
+records of a connection. Within a group, the UI counts distinct pairs seen
+since connect or within a finite query. Without a start time, it uses just
+the source port. The UI stores 31-bit fingerprints of these identities, so
+rare collisions can merge connections and their denial histories. Once a
+group exceeds 16 distinct connection fingerprints, the UI estimates both
+total and denied connections, even if only a few were denied. A `~` marks
+a HyperLogLog estimate (about 13% standard error per group).
+[Antrea #8775](https://github.com/antrea-io/antrea/issues/8775) can cause an
+idle correlated connection to be counted twice. Uncorrelated denied retries
+can still have different start times after an inactive timeout.
+
+The Flow Aggregator shorthand selects `deltas`. On reconnect, buffered records
+rebuild sums and connection counts. The busiest edges can change during
+replay. Verdict history survives reconnects. Eviction loses a group's history,
+sums, samples and counts. Missing delta records leave totals incomplete.
+
+Live delta throughput averages the change in the group's byte sum over
+`rateWindow` ending at its latest record time. The first export after a gap
+spreads traffic over `exportInterval`. Late records add bytes to the newest
+sample, so replaying records older than the window can temporarily inflate
+throughput. Records without a valid end time count toward byte totals but
+do not affect throughput. Reordering does not change byte totals. A quiet
+group's rate expires one window after receipt of its last timestamped
+record, including when old records are replayed.
+The page shows zero on the next refresh. It checks for expired rates every
+five seconds or half a window, whichever is shorter. Pausing freezes rates.
+Finite queries have no rate.
 
 The backend sends an SSE completion event only after the successful completion
 of a finite query; EOF at the browser without that event means the query was

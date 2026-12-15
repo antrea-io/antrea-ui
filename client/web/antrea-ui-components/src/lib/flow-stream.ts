@@ -95,7 +95,7 @@ export interface FlowQueryCompletion { snapshotCount: number; maxCount: number; 
  * record more to detect truncation), known once the query completes, until then it is 0. A
  * finite query is incomplete for any of three reasons: `truncated` is true when the source had
  * more records than `maxCount`; `evicted` is true when the page's store evicted connections
- * during the query, so the oldest are missing, and for a source that sends deltas only, may show
+ * during the query, so the oldest are missing, and in delta mode the page may show
  * partial totals; `droppedCount` is the number of records the source reports it lost, which does
  * not end the query. Narrowing the query with filters or a shorter time window helps in each
  * case. A live stream reports none of the three. */
@@ -143,14 +143,19 @@ export function streamFilterKey(f: FlowStreamFilter): string {
 }
 
 /** How a stream's source reports traffic, as the backend configures it: `totals` when each record
- * carries the connection's cumulative counters, `deltas` when records carry delta counters only,
+ * carries the connection's cumulative counters, `deltas` to sum delta counters,
  * the traffic since the previous report of the connection. */
 export type FlowCounters = 'totals' | 'deltas';
 
+export interface RateSettings {
+    exportIntervalMs?: number;
+    rateWindowMs?: number;
+}
+
 export interface FlowStreamCallbacks {
     onCompleted?: (result: FlowQueryCompletion) => void;
-    /** Receives the flows of one or more "flow" events, with how their source reports traffic. */
-    onFlows: (flows: Flow[], counters: FlowCounters) => void;
+    /** Receives batched flows and their corresponding receipt times in Unix milliseconds. */
+    onFlows: (flows: Flow[], counters: FlowCounters, settings?: RateSettings, receivedAt?: number[]) => void;
     onError: (error: Error) => void;
     onDropped?: (droppedCount: number) => void;
     onConnected?: () => void;
@@ -175,7 +180,7 @@ export interface FlowStreamCallbacks {
 
 interface SSEEvent { type: string; data: string; }
 /** `counters` is absent from a backend that predates it, whose sources all send totals. */
-interface SSEFlowEvent { flows: Flow[]; counters?: string; }
+interface SSEFlowEvent extends RateSettings { flows: Flow[]; counters?: string; }
 interface SSEDroppedEvent { droppedCount: number; }
 /** The backend's flow-stream error payload (apisv1.FlowStreamErrorEvent). The same shape arrives
  * two ways: as the body of an SSE "error" event once the stream is open, and as the JSON body of
@@ -225,7 +230,10 @@ function buildStreamURL(filter: FlowStreamFilter): string {
 export class FlowStreamClient {
     private abortController: AbortController | null = null;
     private batchBuffer: Flow[] = [];
+    // Record the receipt time of each flow so batching never extends its live rate.
+    private receivedAt: number[] = [];
     // How the source of the buffered flows reports traffic, from the latest "flow" event.
+    private settings?: RateSettings;
     private counters: FlowCounters = 'totals';
     private batchTimer: ReturnType<typeof setInterval> | null = null;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -277,13 +285,18 @@ export class FlowStreamClient {
         this.callbacks.onDisconnected?.();
     }
 
+    /** Discards records received before Clear without interrupting the stream. */
+    discardPendingFlows(): void {
+        this.batchBuffer = [];
+        this.receivedAt = [];
+    }
+
     updateFilter(filter: FlowStreamFilter): void {
         this.filter = filter;
         if (this.running) {
             this.abortController?.abort();
             if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
             this.flushBatch();
-            this.batchBuffer = [];
             this.reconnectAttempts = 0;
             this.connect();
         }
@@ -300,8 +313,9 @@ export class FlowStreamClient {
     private flushBatch(): void {
         if (this.batchBuffer.length === 0) return;
         const batch = this.batchBuffer;
-        this.batchBuffer = [];
-        this.callbacks.onFlows(batch, this.counters);
+        const receivedAt = this.receivedAt;
+        this.discardPendingFlows();
+        this.callbacks.onFlows(batch, this.counters, this.settings, receivedAt);
     }
 
     /** Stops the client for good, for a failure that retrying cannot fix. Every terminal path goes
@@ -399,7 +413,9 @@ export class FlowStreamClient {
             // The flows still buffered came from the previous connection. They go first, so that a
             // host that restarts its delta sums on onConnected does not add them to the new sums.
             this.flushBatch();
+            if (!current()) return;
             this.callbacks.onConnected?.();
+            if (!current()) return;
 
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
@@ -411,7 +427,10 @@ export class FlowStreamClient {
                 buffer += decoder.decode(value, { stream: true });
                 const { parsed, remaining } = this.parseSSEBuffer(buffer);
                 buffer = remaining;
-                for (const event of parsed) this.handleSSEEvent(event);
+                for (const event of parsed) {
+                    this.handleSSEEvent(event, current);
+                    if (!current()) return;
+                }
                 if (this.filter.follow === false && this.completion) {
                     await reader.cancel();
                     break;
@@ -475,7 +494,7 @@ export class FlowStreamClient {
         return { parsed: events, remaining };
     }
 
-    private handleSSEEvent(event: SSEEvent): void {
+    private handleSSEEvent(event: SSEEvent, current: () => boolean): void {
         try {
             if (event.type === 'flow') {
                 const payload = JSON.parse(event.data) as SSEFlowEvent;
@@ -489,7 +508,18 @@ export class FlowStreamClient {
                     // "comment" case below (the backend's periodic keepalive) resets this too.
                     this.reconnectAttempts = 0;
                     this.counters = payload.counters === 'deltas' ? 'deltas' : 'totals';
-                    this.batchBuffer.push(...payload.flows);
+                    this.settings = { exportIntervalMs: payload.exportIntervalMs, rateWindowMs: payload.rateWindowMs };
+                    const now = Date.now();
+                    for (const flow of payload.flows) {
+                        this.batchBuffer.push(flow);
+                        this.receivedAt.push(now);
+                        // Bound the queue even when a background tab throttles timers.
+                        if (this.batchBuffer.length >= 10_000) {
+                            this.flushBatch();
+                            // onFlows can stop or replace this stream mid-event.
+                            if (!current()) return;
+                        }
+                    }
                 }
             } else if (event.type === 'comment') {
                 this.reconnectAttempts = 0;

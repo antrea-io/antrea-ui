@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { FlowStore, entryBitRate } from './flow-store';
 import {
     Flow,
@@ -323,6 +323,187 @@ describe('FlowStore with a source that sends deltas only', () => {
         return flow;
     }
 
+    test('a single export contributes a rate until its receipt deadline, regardless of LRU reads', () => {
+        const store = new FlowStore();
+        store.upsert(delta(80, 1, 120), false, 'deltas', { exportIntervalMs: 10_000, rateWindowMs: 30_000 });
+        const [entry] = store.getAll();
+        const deadline = entry.lastSeen + 30_000;
+        expect(entryBitRate(entry, deadline - 1)).toBe(32);
+        store.get(entry.key);
+        expect(entryBitRate(entry, deadline)).toBe(0);
+        expect(entry.identities?.connections).toBe(1);
+    });
+
+    test('interpolates at the boundary and merges late exports without moving time back', () => {
+        const store = new FlowStore();
+        const settings = { exportIntervalMs: 60_000, rateWindowMs: 90_000 };
+        store.upsertBatch([delta(80, 1, 120), delta(80, 2, 60), delta(80, 1, 30)], false, 'deltas', settings);
+        expect(entryBitRate(store.getAll()[0])).toBeCloseTo(150 * 8 / 90);
+        store.upsert(delta(80, 8, 45), false, 'deltas', settings);
+        expect(entryBitRate(store.getAll()[0])).toBe(4);
+    });
+
+    test('a zero report in the same bucket does not extend a burst', () => {
+        const store = new FlowStore();
+        const zero = delta(80, 0, 0);
+        zero.endTs = new Date(Date.parse(zero.endTs) + 9000).toISOString();
+        store.upsertBatch([delta(80, 0, 120), zero, delta(80, 2, 0)], false, 'deltas');
+        expect(entryBitRate(store.getAll()[0])).toBe(0);
+    });
+
+    test('a burst in the same bucket as a zero report starts after that report', () => {
+        const store = new FlowStore();
+        const burst = delta(80, 0, 1500);
+        burst.endTs = new Date(Date.parse(burst.endTs) + 1000).toISOString();
+        store.upsertBatch([delta(80, 0, 0), burst, delta(80, 2, 0)], false, 'deltas');
+        expect(entryBitRate(store.getAll()[0])).toBe(100);
+    });
+
+    test.each([false, true])('preserves a burst followed by a smaller delta in one bucket (dense=%s)', dense => {
+        const store = new FlowStore();
+        const report = (second: number, bytes: number) => {
+            const flow = delta(80, 0, bytes);
+            flow.endTs = new Date(Date.parse(flow.endTs) + second * 1000).toISOString();
+            store.upsert(flow, false, 'deltas');
+        };
+        report(0, 0);
+        report(1, 1500);
+        report(2, 1);
+        if (dense) {
+            for (let second = 3; second <= 120; second++) report(second, 0);
+        }
+        report(121, 0);
+        const [entry] = store.getAll();
+        expect(entry.samples.length).toBeLessThanOrEqual(16);
+        expect(entryBitRate(entry)).toBeCloseTo(8 / 120);
+    });
+
+    test('the first timestamped report excludes earlier untimestamped bytes from throughput', () => {
+        const store = new FlowStore();
+        store.upsert({ ...delta(80, 0, 120, 30), endTs: '' }, false, 'deltas', {}, 0);
+        store.upsert(delta(80, 10, 0), false, 'deltas', {}, 600_000);
+        const [entry] = store.getAll();
+        expect(entry.flow.stats.octetTotalCount).toBe(120);
+        expect(entry.flow.reverseStats.octetTotalCount).toBe(30);
+        expect(entryBitRate(entry, 600_000)).toBe(0);
+        store.upsert(delta(80, 11, 45), false, 'deltas', {}, 660_000);
+        expect(entryBitRate(store.getAll()[0], 660_000)).toBe(3);
+    });
+
+    test.each([[2, 4], [10, 0]])('untimestamped bytes stay out of the next rate at minute %i', (minute, expected) => {
+        const store = new FlowStore();
+        store.upsertBatch([
+            delta(80, 1, 60), { ...delta(80, 1, 120, 30), endTs: '' }, delta(80, minute, 0),
+        ], false, 'deltas');
+        const [entry] = store.getAll();
+        expect(entry.flow.stats.octetTotalCount).toBe(180);
+        expect(entry.flow.reverseStats.octetTotalCount).toBe(30);
+        expect(entryBitRate(entry)).toBe(expected);
+    });
+
+    test('an untimestamped delta cannot revive an expired rate', () => {
+        const store = new FlowStore();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+        try {
+            store.upsert(delta(80, 0, 120), false, 'deltas');
+            clock.mockReturnValue(120_001);
+            store.upsert({ ...delta(80, 1, 0), endTs: '' }, false, 'deltas');
+            const [entry] = store.getAll();
+            expect(entry.lastSeen).toBe(120_001);
+            expect(entryBitRate(entry)).toBe(0);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    test('frequent gaps do not stretch a burst past the window boundary', () => {
+        const store = new FlowStore();
+        const settings = { exportIntervalMs: 1000, rateWindowMs: 120_000 };
+        for (let second = 0; second <= 120; second += 2) {
+            const flow = delta(80, 0, second ? 0 : 120);
+            flow.endTs = new Date(Date.parse(flow.endTs) + second * 1000).toISOString();
+            store.upsert(flow, false, 'deltas', settings);
+            const [entry] = store.getAll();
+            expect(entry.samples.length).toBeLessThanOrEqual(16);
+            expect(entryBitRate(entry)).toBe(second < 120 ? 8 : 0);
+        }
+    });
+
+    test.each([false, true])('retained entries keep their original identity counts (finite=%s)', finite => {
+        const store = new FlowStore();
+        store.upsert(delta(80, 1, 10), finite, 'deltas');
+        const [first] = store.getAll();
+        const next = delta(80, 2, 10);
+        next.transport.sourcePort++;
+        store.upsert(withPolicies(next, NetworkPolicyRuleAction.Drop), finite, 'deltas');
+        expect(first.identities).toEqual({ connections: 1, denied: 0, estimated: false });
+        expect(store.getAll()[0].identities).toEqual({ connections: 2, denied: 1, estimated: false });
+    });
+
+    test('bounds dense samples and still accounts for records without an end time', () => {
+        const store = new FlowStore();
+        for (let i = 0; i < 100; i++) {
+            store.upsert(delta(80, i, 60), false, 'deltas', { exportIntervalMs: 1000, rateWindowMs: 3_600_000 });
+        }
+        const [before] = store.getAll();
+        expect(before.samples.length).toBeLessThanOrEqual(16);
+        store.upsert({ ...delta(80, 1, 100), endTs: '' }, false, 'deltas');
+        expect(store.getAll()[0].samples).toEqual(before.samples);
+        expect(store.getAll()[0].rateWindowMs).toBe(before.rateWindowMs);
+        expect(store.getAll()[0].flow.stats.octetTotalCount).toBe(6100);
+    });
+
+    test.each([false, true])('deduplicates identities across verdicts and reused ports (finite=%s)', finite => {
+        const store = new FlowStore();
+        const first = delta(80, 1, 10);
+        const second = { ...delta(80, 2, 10), startTs: first.endTs };
+        store.upsertBatch([second, withPolicies(delta(80, 1, 10), NetworkPolicyRuleAction.Drop), first], finite, 'deltas');
+        expect(store.getAll()[0].identities).toMatchObject({ connections: 2, denied: 1, estimated: false });
+    });
+
+    test('a previously allowed identity can become denied after overflow', () => {
+        const store = new FlowStore();
+        const flows = Array.from({ length: 17 }, (_, index) => {
+            const flow = delta(80, 1, 10);
+            flow.transport.sourcePort = index + 1;
+            return flow;
+        });
+        store.upsertBatch(flows, false, 'deltas');
+        const before = store.getAll()[0].identities!;
+        expect(before).toMatchObject({ estimated: true, denied: 0 });
+        const denied = withPolicies(flows[0], NetworkPolicyRuleAction.Drop);
+        store.upsertBatch([denied, denied], false, 'deltas');
+        expect(store.getAll()[0].identities).toEqual({ ...before, denied: 1 });
+    });
+
+    test('overflow estimates stay monotonic and never cap traffic', () => {
+        const store = new FlowStore();
+        let count = 0;
+        let denied = 0;
+        for (let i = 1; i <= 1000; i++) {
+            const flow = delta(80, 1, 10, 5);
+            flow.transport.sourcePort = i;
+            store.upsert(i % 3 ? flow : withPolicies(flow, NetworkPolicyRuleAction.Reject), false, 'deltas');
+            const ids = store.getAll()[0].identities!;
+            expect(ids.estimated).toBe(i > 16);
+            expect(ids.connections).toBeGreaterThanOrEqual(count);
+            expect(ids.denied).toBeGreaterThanOrEqual(denied);
+            expect(ids.denied).toBeLessThanOrEqual(ids.connections);
+            count = ids.connections;
+            denied = ids.denied;
+        }
+        expect(count).toBeGreaterThan(650);
+        expect(count).toBeLessThan(1350);
+        expect(denied).toBeGreaterThan(220);
+        const [entry] = store.getAll();
+        expect(entry.flow.stats.packetTotalCount).toBe(1000);
+        expect(entry.flow.reverseStats.octetTotalCount).toBe(5000);
+        expect(entryBitRate(entry)).toBe(1000);
+        store.restartSums();
+        expect(store.getAll()[0].identities).toBeUndefined();
+        expect(store.getAll()[0].verdicts).toEqual(entry.verdicts);
+    });
+
     test('a finite query sums the deltas of every record of a connection, newest first', () => {
         const store = new FlowStore();
         const records = [delta(80, 3, 300, 30), delta(80, 2, 200, 20), delta(80, 1, 100, 10)];
@@ -372,8 +553,8 @@ describe('FlowStore with a source that sends deltas only', () => {
         const [entry] = store.getAll();
         expect(entry.flow.stats.octetTotalCount).toBe(300);
         expect(entry.flow.reverseStats.octetTotalCount).toBe(30);
-        // 220 bytes over the 60s between the two records.
-        expect(entryBitRate(entry)).toBeCloseTo(220 * 8 / 60);
+        // Both reports contribute to the trailing two minutes.
+        expect(entryBitRate(entry)).toBeCloseTo(330 * 8 / 120);
     });
 
     test('after restartSums a live stream shows zero totals and no rate, then sums again', () => {
@@ -385,16 +566,37 @@ describe('FlowStore with a source that sends deltas only', () => {
         expect(shown()).toEqual([[80, 0, 0], [81, 0, 0]]);
 
         store.upsertBatch([delta(80, 3, 50)], false, 'deltas');
-        expect(shown()).toEqual([[81, 0, 0], [80, 50, 0]]);
+        expect(shown()).toEqual([[81, 0, 0], [80, 50, 50 * 8 / 120]]);
     });
 
-    test('restartSums leaves the entries of a source that sends totals as they are', () => {
+    test('a reconnect switching to deltas starts new counters and samples', () => {
+        const store = new FlowStore();
+        const old = delta(80, 1, 100);
+        old.stats = { ...old.stats, packetTotalCount: 50, octetTotalCount: 500 };
+        old.reverseStats = { ...old.stats };
+        store.upsert(old);
+        const other = delta(81, 1, 100);
+        other.stats.octetTotalCount = 100;
+        store.upsert(other);
+        store.restartSums();
+        store.upsert(delta(80, 2, 100, 20), false, 'deltas');
+        const [unreplayed, entry] = store.getAll();
+        expect(unreplayed.flow.stats.octetTotalCount).toBe(0);
+        expect(unreplayed.samples).toEqual([]);
+        expect(entry.flow.stats).toMatchObject({ packetTotalCount: 1, octetTotalCount: 100 });
+        expect(entry.flow.reverseStats).toMatchObject({ packetTotalCount: 1, octetTotalCount: 20 });
+        expect(entry.samples.map(s => s.bytes)).toEqual([0, 120]);
+        expect(entryBitRate(entry)).toBe(8);
+    });
+
+    test('restartSums resets identities but preserves cumulative totals', () => {
         const store = new FlowStore();
         const flow = delta(80, 1, 100);
         flow.stats.octetTotalCount = 500;
         store.upsertBatch([flow], false, 'totals');
 
-        expect(store.restartSums()).toBe(false);
+        expect(store.restartSums()).toBe(true);
+        expect(store.getAll()[0].identities).toBeUndefined();
         expect(store.getAll()[0].flow.stats.octetTotalCount).toBe(500);
     });
 

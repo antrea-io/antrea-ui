@@ -301,6 +301,44 @@ describe('FlowStreamClient', () => {
         client.stop();
     });
 
+    test('bounds queued flows and receipt times even when the batch timer has not fired', async () => {
+        const flows = Array.from({ length: 10_001 }, (_, id) => ({ id }));
+        stubFetch(async () => sseResponse([`event: flow\ndata: ${JSON.stringify({ flows })}\n\n`]));
+        const onFlows = vi.fn();
+        const client = new FlowStreamClient({ clusterWide: true }, { ...makeCallbacks(), onFlows });
+        const received = Date.now();
+        client.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onFlows).toHaveBeenCalledTimes(1);
+        expect(onFlows.mock.calls[0][0]).toHaveLength(10_000);
+        expect(onFlows.mock.calls[0][3]).toHaveLength(10_000);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(onFlows.mock.calls[1][0]).toEqual([{ id: 10_000 }]);
+        expect(onFlows.mock.calls[1][3]).toEqual([received]);
+        client.stop();
+    });
+
+    test.each(['stop', 'updateFilter'])('onFlows calling %s discards the rest of the old chunk', async action => {
+        const flows = Array.from({ length: 10_001 }, (_, id) => ({ id }));
+        const oldChunk = `event: flow\ndata: ${JSON.stringify({ flows })}\n\n` +
+            'event: flow\ndata: {"flows":[{"id":"stale"}]}\n\n';
+        stubFetch(async () => sseResponse(['event: flow\ndata: {"flows":[{"id":"new"}]}\n\n']));
+        fetchMock.mockResolvedValueOnce(sseResponse([oldChunk]));
+        const onFlows = vi.fn();
+        const client = new FlowStreamClient({ clusterWide: true }, { ...makeCallbacks(), onFlows });
+        onFlows.mockImplementationOnce(() => {
+            if (action === 'stop') client.stop();
+            else client.updateFilter({ clusterWide: true, namespaces: ['default'] });
+        });
+        client.start();
+        await vi.advanceTimersByTimeAsync(0);
+        if (action === 'stop') client.start();
+        await vi.advanceTimersByTimeAsync(1000);
+        client.stop();
+        expect(onFlows).toHaveBeenCalledTimes(2);
+        expect(onFlows.mock.calls[1][0]).toEqual([{ id: 'new' }]);
+    });
+
     test('flushes any remaining batch on stop()', async () => {
         stubFetch(async () => sseResponse([
             'event: flow\ndata: {"flows":[{"id":"a"}]}\n\n',
@@ -328,6 +366,18 @@ describe('FlowStreamClient', () => {
         await vi.advanceTimersByTimeAsync(10);
 
         expect(got).toEqual([want]);
+        client.stop();
+    });
+
+    test('passes the source rate settings along with a live delta batch', async () => {
+        const data = { flows: [{ id: 'a' }], counters: 'deltas', exportIntervalMs: 10000, rateWindowMs: 45000 };
+        stubFetch(async () => sseResponse([`event: flow\ndata: ${JSON.stringify(data)}\n\n`]));
+        const onFlows = vi.fn();
+        const client = new FlowStreamClient({ clusterWide: true }, { ...makeCallbacks(), onFlows }, 10);
+        client.start();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(onFlows).toHaveBeenCalledWith(data.flows, 'deltas',
+            { exportIntervalMs: 10000, rateWindowMs: 45000 }, [Date.now() - 10]);
         client.stop();
     });
 

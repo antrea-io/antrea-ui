@@ -276,6 +276,20 @@ func TestSSECompletionReportsTruncation(t *testing.T) {
 	}
 }
 
+func TestLiveDeltaRateSettings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := scriptedEvents([]apisv1.FlowStreamEvent{{Flows: []apisv1.Flow{{ID: "one"}}}}, nil)
+		router := &RoutedSubscriber{Sources: []FlowSource{{
+			Name: "src", Watch: true, Counters: apisv1.FlowCountersDeltas, Subscriber: source,
+			ExportIntervalMs: 10000, RateWindowMs: 45000,
+		}}}
+		rr := newCloseNotifyRecorder()
+		newTestRouter(NewSSEHandler(testr.New(t), router)).ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/flows/stream?clusterWide=true", nil))
+		require.Contains(t, rr.Body.String(), `"exportIntervalMs":10000`)
+		require.Contains(t, rr.Body.String(), `"rateWindowMs":45000`)
+	})
+}
+
 func TestSSEFlowEventNamesTheSourceCounters(t *testing.T) {
 	for _, counters := range []string{apisv1.FlowCountersTotals, apisv1.FlowCountersDeltas} {
 		t.Run(counters, func(t *testing.T) {
