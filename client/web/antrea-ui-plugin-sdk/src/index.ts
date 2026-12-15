@@ -126,19 +126,25 @@ export interface PluginSidebarEntry {
 }
 
 /** A tab a plugin wants added to the Overview landing page, alongside the built-in "Inventory &
- * Events" tab — e.g. the ANS plugin's "Security" tab. `tag` is the custom element
- * the plugin's entry module registers via customElements.define(...); the host mounts it the
- * same way it mounts the built-in tab, with the same session-expiry wiring. `id` must not be
- * "traffic-inventory" (reserved for the built-in tab) or collide with another plugin's tab id —
- * the host drops (and logs) whichever registration loses the race. */
-export interface LandingPageTab {
+ * Events" tab. Name its content with exactly one of `tag` and `path`; a tab with neither or both
+ * is dropped (and logged). `id` must not be "traffic-inventory" (reserved for the built-in tab) or
+ * collide with another plugin's tab id — the host drops (and logs) whichever registration loses
+ * the race. */
+export type LandingPageTab = {
     id: string;
     label: string;
-    tag: string;
     // Leaves the tab out for users who don't meet it; a ?tab= naming it falls back to the
-    // built-in tab.
+    // built-in tab. A tab named by `path` also inherits the `requires` of that route.
     requires?: PluginAccessRequirement;
-}
+} & (
+    // The custom element the plugin's entry module registers via customElements.define(...); the
+    // host mounts it the same way it mounts the built-in tab, with the same session-expiry wiring.
+    | { tag: string; path?: never }
+    // Use the exact path registered via registerRoute(), with or without a leading slash.
+    // Do not append a query string or fragment. The host shows the route's page as the tab's
+    // content and drops the tab if no registered route matches.
+    | { path: string; tag?: never }
+);
 
 // Kept in sync by hand with the identically-named interface in antrea-ui/src/plugins.ts, which
 // is what actually populates window.__antreaPluginHost — this side only needs to describe its
@@ -201,7 +207,8 @@ export function registerFlowTableColumnsProcessor(fn: FlowTableColumnsProcessor)
     host().registerFlowTableColumnsProcessor(fn);
 }
 
-/** Adds a tab to the Overview landing page, rendering `tab.tag`'s custom element when selected. */
+/** Adds a tab to the Overview landing page, rendering the custom element named by `tab.tag`, or
+ * by the route at `tab.path`, when selected. */
 export function registerLandingPageTab(tab: LandingPageTab): void {
     host().registerLandingPageTab(tab);
 }

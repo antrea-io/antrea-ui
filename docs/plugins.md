@@ -1049,6 +1049,8 @@ them follows the rules in
 declares it. An Overview tab is the exception: the Overview is already a
 Namespace-aware page, so on a tab `namespaceScope` only applies the availability
 rule below and supplies the `resources` that a picker without its own uses.
+If the tab omits scoped resources, the picker uses the scoped resources of
+the route named by `path`, if any.
 Unless `clusterAdmin: true` limits visibility to admins, the host applies the
 same availability rule as for Overview and Flow Visibility, from
 the cluster-scoped access summary alone (no per-Namespace check):
@@ -1285,7 +1287,7 @@ your plugin's entry module — the same place a whole-page plugin calls
 `customElements.define(...)`. A plugin can do both in the same module.
 
 ```ts
-import { registerEdgeExtraRenderer, registerFlowTableColumnsProcessor, registerLandingPageTab } from '@antrea/ui-plugin-sdk';
+import { registerEdgeExtraRenderer, registerFlowTableColumnsProcessor, registerLandingPageTab, registerRoute } from '@antrea/ui-plugin-sdk';
 
 // Renders into the service map's edge details card for the currently
 // selected edge. Return null to render nothing for a given selection.
@@ -1308,7 +1310,22 @@ registerFlowTableColumnsProcessor((columns) => [
 // Events" one. `tag`'s custom element is mounted the way the built-in tab is,
 // with the same session-expiry wiring, when the tab is selected.
 registerLandingPageTab({ id: 'my-plugin', label: 'My Plugin', tag: 'antrea-plugin-my-tab' });
+
+// Or name a route registered with registerRoute() instead of the element, so a
+// page that is already a route can also be a tab. The tab inherits the
+// route's `requires` in addition to its own.
+registerRoute({ path: '/plugin/policies', tag: 'my-policies-page' });
+registerLandingPageTab({ id: 'policies', label: 'Policies', path: '/plugin/policies' });
 ```
+
+Set exactly one of `tag` and `path` to a non-empty string. The host logs and
+drops invalid tabs, including those whose `path` matches no registered route.
+The tab's `path` must match the registered route path exactly, except that the
+leading slash is optional. Do not append a query string or fragment.
+
+If you use `path`, set `compatibleAntreaUI` to a range that excludes releases
+before support for path-based tabs. Older hosts expect a `tag` and cannot
+render a tab registered by `path`.
 
 `registerLandingPageTab`'s `id` must be neither `traffic-inventory` (the
 built-in tab) nor an id another plugin already claimed; the host drops (and
@@ -1356,7 +1373,7 @@ a plugin" above:
 | `registerNodeCardProvider` | Service Map node card | Adds data or links below the map's own rows on the card that opens when the user right-clicks a node, or focuses it and presses Shift+F10 or the context menu key, or presses Enter or Space on a node inside an expanded Namespace. Multiple plugins can contribute to one card. |
 | `registerEdgeExtraRenderer` | Service map edge details card | Called with an `EdgeSelection` on each selection change; return `null` to render nothing. |
 | `registerFlowTableColumnsProcessor` | Flow list table | Plugin-added columns aren't sortable — only built-in columns carry the sort key. |
-| `registerLandingPageTab` | Overview landing page | Adds a tab rendering `tab.tag`'s custom element. `tab.id` must not be `traffic-inventory` or another plugin's id. |
+| `registerLandingPageTab` | Overview landing page | Adds a tab rendering the custom element named by `tab.tag`, or by the route at `tab.path`. `tab.id` must not be `traffic-inventory` or another plugin's id. |
 
 These functions call into a small registry the host sets up on `window`
 before loading any plugin — see
