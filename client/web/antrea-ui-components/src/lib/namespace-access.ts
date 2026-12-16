@@ -125,12 +125,13 @@ export function isValidNamespaceName(name: string): boolean {
 /**
  * What a Namespace picker offers for a page whose cluster-wide verdict is given by `evaluate`,
  * evaluated against `summary`: the cluster-scoped access summary, or null when it could not be
- * fetched (the caller fetches it, and decides what a failure means). Never rejects: a null
+ * fetched (the caller fetches it, and decides what a failure means). A null
  * summary leaves the cluster scope 'unknown' and the candidates null, and the page still lets the
  * user name a namespace.
  *
- * The verdict is available immediately. Only the full access object waits for the namespace
- * list, memoized like the summary so the pages share one fetch.
+ * The verdict is available immediately. The returned `access` promise waits for the namespace
+ * list and never rejects. A failed listing yields a null list. Like the summary, the list is
+ * memoized so the pages share one fetch.
  */
 export function namespaceAccess(
     summary: AccessSummary | null, evaluate: (summary: AccessSummary | null) => Verdict,

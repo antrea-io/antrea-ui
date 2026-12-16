@@ -50,8 +50,8 @@ export class AntreaNamespacePicker extends LitElement {
     /** The selected scope: SCOPE_ALL, a Namespace name, or '' for none. It always appears in the
      * picker as selected, even one the list would not offer. */
     @property() scope = '';
-    /** Whether All Namespaces is offered: unless the page's verdict is denied. It is always
-     * shown while it is the scope in force. */
+    /** Offer All Namespaces once the page's verdict has arrived and is not denied.
+     * Always show it while it is the scope in force. */
     @property({ type: Boolean }) offerAll = true;
     @property() label = 'Namespace';
     /** Prefix of the ids of the picker's elements. */
