@@ -426,8 +426,11 @@ describe('createNamespaceScope', () => {
             ? pending : Promise.resolve(new Response(JSON.stringify(body), { status: 200 })));
         const { handle } = setup();
         handle.setLocationSearch('');
+        expect(handle.state().offerAll).toBe(false);
         await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+        expect(handle.state()).toMatchObject({ offerAll: true, access: null, scope: null });
         handle.setResources(undefined);
+        expect(handle.state().offerAll).toBe(false);
         handle.setResources([{ group: '', resource: 'services', verb: 'list' }]);
         const seen: unknown[] = [];
         handle.subscribe(s => seen.push(s.scope));

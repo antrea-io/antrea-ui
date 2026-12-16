@@ -227,6 +227,7 @@ export class AntreaOverviewPage extends SessionAwarePage {
     // nothing failed otherwise: the user has nothing to see here, which is a different thing from
     // "some of it is not shown". See _fetchCounts().
     @state() private _nothingPermitted = false;
+    @state() private _offerAll = false;
     // Why the scope is not what the user asked for: the URL carries an invalid one, or a name
     // they typed is not a valid Namespace name. Reported on the page.
     @state() private _scopeError: string | null = null;
@@ -355,6 +356,7 @@ export class AntreaOverviewPage extends SessionAwarePage {
 
     private _onScopeState(state: NamespaceScopeState) {
         this._access = state.access;
+        this._offerAll = state.offerAll;
         this._scopeError = state.error;
         this._scopeNote = state.note;
         this._setScope(scopeToValue(state.scope));
@@ -626,7 +628,7 @@ export class AntreaOverviewPage extends SessionAwarePage {
                     label="Namespace" inputId="ns-picker"
                     .access=${this._access}
                     .scope=${this._scope}
-                    .offerAll=${this._scopeHandle?.state().offerAll ?? true}
+                    .offerAll=${this._offerAll}
                     .note=${this._scopeNote?.text ?? ''}
                     @antrea-scope-select=${(e: CustomEvent<ScopeSelectDetail>) => this._onScopeSelect(e.detail.value, e.detail.typed)}>
                 </antrea-namespace-picker>

@@ -44,7 +44,7 @@ export interface NamespaceScopeState {
     error: string | null;
     /** The note on a selected Namespace that is not in the list. */
     note: ScopeNote | null;
-    /** Whether All Namespaces is offered: the verdict is not denied, or it is in force. */
+    /** Whether All Namespaces is offered: the verdict has arrived and is not denied, or it is in force. */
     offerAll: boolean;
 }
 
@@ -148,6 +148,8 @@ export function createNamespaceScope(options: NamespaceScopeControllerOptions): 
     let value = '';
     let source: NamespaceScopeState['source'] = null;
     let access: NamespaceAccess | null = null;
+    // A pending verdict differs from an inconclusive ('unknown') one, which offers All.
+    let verdict: Verdict | null = null;
     let error: string | null = null;
     let note: ScopeNote | null = null;
     let current = snapshot();
@@ -157,7 +159,7 @@ export function createNamespaceScope(options: NamespaceScopeControllerOptions): 
         const scope = valueToScope(value);
         return {
             scope, source, access, error, note,
-            offerAll: (access?.clusterWide ?? 'unknown') !== 'denied' || scope?.kind === 'all',
+            offerAll: (verdict !== null && verdict !== 'denied') || scope?.kind === 'all',
         };
     }
 
@@ -268,7 +270,10 @@ export function createNamespaceScope(options: NamespaceScopeControllerOptions): 
             if (!isCurrent() || options.isActive?.() === false) return;
             // The page's ref may have attached after create() or the first location update.
             replaceResources(resources);
-            const result = await namespaceAccess(s, clusterWide, onExpired);
+            const pending = namespaceAccess(s, clusterWide, onExpired);
+            verdict = pending.clusterWide;
+            if (snapshot().offerAll !== current.offerAll) notify();
+            const result = await pending.access;
             // The page may have been left while this loaded: going on would load content nothing
             // will show.
             if (!isCurrent() || options.isActive?.() === false) return;
@@ -286,6 +291,7 @@ export function createNamespaceScope(options: NamespaceScopeControllerOptions): 
         if (nextKey === resourceKey) return false;
         resourceKey = nextKey;
         access = null;
+        verdict = null;
         return true;
     }
 

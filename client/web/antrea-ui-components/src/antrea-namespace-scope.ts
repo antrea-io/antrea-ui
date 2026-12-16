@@ -110,7 +110,7 @@ export class AntreaNamespaceScope extends LitElement {
                 .label=${this.label} .inputId=${this.inputId}
                 .access=${s?.access ?? null}
                 .scope=${scopeToValue(s?.scope ?? null)}
-                .offerAll=${s?.offerAll ?? true}
+                .offerAll=${s?.offerAll ?? false}
                 .note=${s?.note?.text ?? ''}
                 @antrea-scope-select=${(e: CustomEvent<ScopeSelectDetail>) => this._onSelect(e)}>
             </antrea-namespace-picker>

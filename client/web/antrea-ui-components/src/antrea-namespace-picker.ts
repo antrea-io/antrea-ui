@@ -83,7 +83,7 @@ export class AntreaNamespacePicker extends LitElement {
 
     override willUpdate(changed: Map<string, unknown>) {
         // The items the highlighted row indexed were the ones before the list changed.
-        if (changed.has('access')) this._active = -1;
+        if (changed.has('access') || changed.has('offerAll')) this._active = -1;
     }
 
     /** The items offered. The scope in force always appears among them, even one the list would
@@ -194,7 +194,7 @@ export class AntreaNamespacePicker extends LitElement {
                     @keydown=${(e: KeyboardEvent) => this._onKeydown(e)}>
                 ${open ? html`
                     <ul id="${id}-list" class="combobox-list" role="listbox">
-                        ${items.length === 0 ? html`<li class="combobox-empty">No matching namespaces</li>` : nothing}
+                        ${items.length === 0 ? html`<li class="combobox-empty">${this.access ? 'No matching namespaces' : 'Loading namespaces…'}</li>` : nothing}
                         ${items.map((item, i) => html`
                             <li id="${id}-opt-${i}" role="option" data-value=${item.value}
                                 aria-selected=${item.value === value ? 'true' : 'false'}

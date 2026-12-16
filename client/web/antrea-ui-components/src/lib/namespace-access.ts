@@ -123,26 +123,32 @@ export function isValidNamespaceName(name: string): boolean {
 }
 
 /**
- * What a Namespace picker offers for a page whose cluster-wide verdict is given by `clusterWide`,
+ * What a Namespace picker offers for a page whose cluster-wide verdict is given by `evaluate`,
  * evaluated against `summary`: the cluster-scoped access summary, or null when it could not be
  * fetched (the caller fetches it, and decides what a failure means). Never rejects: a null
  * summary leaves the cluster scope 'unknown' and the candidates null, and the page still lets the
  * user name a namespace.
  *
- * The namespace list is memoized like the summary, so the pages share one fetch.
+ * The verdict is available immediately. Only the full access object waits for the namespace
+ * list, memoized like the summary so the pages share one fetch.
  */
-export async function namespaceAccess(
-    summary: AccessSummary | null, clusterWide: (summary: AccessSummary | null) => Verdict,
+export function namespaceAccess(
+    summary: AccessSummary | null, evaluate: (summary: AccessSummary | null) => Verdict,
     onSessionExpired?: () => void,
+) {
+    // A namespaced summary may include a Role's grants, which authorize nothing cluster-wide.
+    const clusterWide = summary?.namespace ? 'denied' : evaluate(summary);
+    return { clusterWide, access: loadNamespaceAccess(summary, clusterWide, onSessionExpired) };
+}
+
+async function loadNamespaceAccess(
+    summary: AccessSummary | null, clusterWide: Verdict, onSessionExpired?: () => void,
 ): Promise<NamespaceAccess> {
     const mayList = mayListNamespaces(summary);
     const listed = mayList ? await listNamespaceNames().catch(err => unknownOnError(err, onSessionExpired)) : null;
     const candidates = candidatesFromSummary(summary) ?? listed?.names ?? null;
     return {
-        // `namespace` is only set on a summary evaluated for one namespace, whose rules can show
-        // a namespaced Role's grant. That authorizes nothing cluster-wide, and accessSummary()
-        // never asks for one, so this is a guard and not a case.
-        clusterWide: summary?.namespace ? 'denied' : clusterWide(summary),
+        clusterWide,
         candidates,
         mayList,
         cut: listed?.cut ?? false,
@@ -154,7 +160,7 @@ export async function namespaceAccess(
  * list for a finite query. The flow source authorizes and redacts every response itself. */
 export async function flowAccess(follow = true): Promise<NamespaceAccess> {
     const summary = await accessSummary().catch(() => null);
-    return namespaceAccess(summary, s => verdict(s, follow ? GATE_FLOWS_WATCH : GATE_FLOWS_LIST));
+    return namespaceAccess(summary, s => verdict(s, follow ? GATE_FLOWS_WATCH : GATE_FLOWS_LIST)).access;
 }
 
 /**
