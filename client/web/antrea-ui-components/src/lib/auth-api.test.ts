@@ -24,7 +24,7 @@ import {
 import { APIError, setApiBase } from './api';
 
 function jsonResponse(body: unknown, status = 200): Response {
-    return new Response(JSON.stringify(body), { status });
+    return Response.json(body, { status });
 }
 
 afterEach(() => {
@@ -48,14 +48,14 @@ describe('apiLogin', () => {
     });
 
     test('throws APIError with the response body as the message on failure', async () => {
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('invalid password', {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json('invalid password', {
             status: 401,
             statusText: 'Unauthorized',
         })));
 
         await expect(apiLogin('admin', 'wrong')).rejects.toMatchObject({
             code: 401,
-            message: 'invalid password',
+            message: '"invalid password"',
         });
     });
 });
@@ -75,14 +75,14 @@ describe('apiLoginWithToken', () => {
     });
 
     test('surfaces the backend message when Kubernetes rejects the token', async () => {
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Kubernetes rejected this credential', {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json('Kubernetes rejected this credential', {
             status: 401,
             statusText: 'Unauthorized',
         })));
 
         await expect(apiLoginWithToken('bad')).rejects.toMatchObject({
             code: 401,
-            message: 'Kubernetes rejected this credential',
+            message: '"Kubernetes rejected this credential"',
         });
     });
 });
@@ -100,7 +100,7 @@ describe('apiLoginWithKubeconfig', () => {
     });
 
     test('surfaces the explanation for an unsupported credential', async () => {
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(
             'kubeconfig uses an exec credential plugin, which Antrea UI cannot run on your behalf',
             { status: 400, statusText: 'Bad Request' },
         )));
@@ -181,8 +181,8 @@ describe('apiFetchAppSettings', () => {
         expect(got.features?.flowSources?.[1].capabilities).toEqual(['list']);
     });
 
-    test('throws APIError with a fallback message when the response body is empty', async () => {
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', {
+    test.each(['', '<html>Gateway error</html>'])('keeps the settings fallback for %j', async body => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, {
             status: 500,
             statusText: 'Internal Server Error',
         })));

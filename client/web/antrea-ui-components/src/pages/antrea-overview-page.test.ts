@@ -364,7 +364,7 @@ describe('AntreaOverviewPage — per-resource degradation', () => {
         const page = await mountWith(async (url: string) => {
             const key = keyForUrl(url);
             if (key === 'access-summary') return jsonResponse(fullAccessSummary());
-            if (key === 'pods') return new Response('backend exploded', { status: 500 });
+            if (key === 'pods') return Response.json('backend exploded', { status: 500 });
             if (key) return jsonResponse({ items: [] });
             throw new Error(`unexpected fetch to ${url}`);
         });

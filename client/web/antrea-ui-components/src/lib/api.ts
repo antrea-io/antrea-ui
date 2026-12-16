@@ -15,12 +15,14 @@
 export class APIError extends Error {
     code: number;
     status: string;
+    emptyBody: boolean;
 
-    constructor(code: number, status: string, message: string) {
+    constructor(code: number, status: string, message: string, emptyBody = false) {
         super(message);
         this.name = 'APIError';
         this.code = code;
         this.status = status;
+        this.emptyBody = emptyBody;
     }
 }
 
@@ -79,15 +81,25 @@ export async function apiFetch(
         throw new APIError(0, 'Network Error', err instanceof Error ? err.message : String(err));
     }
 
-    if (!response.ok) {
-        let message = `HTTP ${response.status}`;
-        try {
-            const body = await response.text();
-            if (body) message = body;
-        } catch { /* ignore */ }
-        throw new APIError(response.status, response.statusText, message);
-    }
-    return response;
+    return throwIfNotOk(response);
+}
+
+export async function throwIfNotOk(response: Response, fallback = `HTTP ${response.status}`): Promise<Response> {
+    if (response.ok) return response;
+    let message = fallback;
+    let emptyBody = false;
+    try {
+        const body = await response.text();
+        emptyBody = body === '';
+        // A proxy can return an HTML error page. Keep the original JSON for callers
+        // that decode backend errors, including Kubernetes Status objects.
+        const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+        if (body && type === 'application/json') {
+            JSON.parse(body);
+            message = body;
+        }
+    } catch { /* Unreadable or malformed response. Use the caller's fallback. */ }
+    throw new APIError(response.status, response.statusText, message, emptyBody);
 }
 
 export async function apiFetchJSON<T>(

@@ -30,7 +30,7 @@ let el: AntreaSupportBundlePage;
 let hidden = false;
 
 function json(body: unknown, status = 200) {
-    return new Response(JSON.stringify(body), { status });
+    return Response.json(body, { status });
 }
 
 function stubAPI(
@@ -206,6 +206,16 @@ describe('support bundle collection', () => {
         expect(error).toContain(message);
         expect(error.startsWith('"')).toBe(false);
         expect(root.querySelector('#collect')?.hasAttribute('disabled')).toBe(false);
+    });
+
+    test('a proxy 429 does not imply the hourly collection limit', async () => {
+        stubAPI((_url, init) => init.method === 'POST'
+            ? new Response('<html>Too many requests</html>', { status: 429, headers: { 'Content-Type': 'text/html' } })
+            : json({ items: [] }));
+        const root = await mount();
+        submit();
+        await flush();
+        expect(root.querySelector('antrea-alert[status="danger"]')!.textContent!.trim()).toBe('HTTP 429');
     });
 
     test('does not submit twice while a collection request is pending', async () => {
