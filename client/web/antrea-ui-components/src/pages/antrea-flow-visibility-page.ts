@@ -1271,12 +1271,14 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             font-size: 0.875rem;
         }
 
-        /* Fill the space below the filters in the app shell. In a short window or an
-           unbounded host, keep the map usable and let the outer page scroll. */
-        :host([viewmode="map"]), :host([viewmode="map"]) main, :host([viewmode="map"]) .page-layout {
-            height: 100%;
-            box-sizing: border-box;
+        /* Grow with the map when it reaches its minimum height so the page's
+           bottom padding stays below the map in short windows. */
+        :host([viewmode="map"]) { min-height: 100%; }
+        :host([viewmode="map"]), :host([viewmode="map"]) main {
+            display: flex;
+            flex-direction: column;
         }
+        :host([viewmode="map"]) main, :host([viewmode="map"]) .page-layout { flex: 1; }
 
         .map-toolbar { margin-bottom: 8px; }
         .map-toolbar > label { display: block; margin-bottom: 4px; }
