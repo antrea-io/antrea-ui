@@ -181,7 +181,7 @@ describe('AntreaSettingsPage — submit', () => {
     });
 
     test('failed update shows an error banner and does not clear the form', async () => {
-        stubFetch('admin', () => new Response('invalid current password', {
+        stubFetch('admin', () => Response.json('invalid current password', {
             status: 400,
             statusText: 'Bad Request',
         }));

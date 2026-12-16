@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { APIError, getApiBase } from './api.js';
+import { getApiBase, throwIfNotOk } from './api.js';
 
 /** How the user authenticated: the mechanism the credential reached us through — not what kind
  * of account it belongs to. A kubeconfig can carry a ServiceAccount token, and a pasted bearer
@@ -89,16 +89,9 @@ export interface AppSettings {
     }
 }
 
-async function throwIfNotOk(res: Response, fallback: string): Promise<Response> {
-    if (res.ok) return res;
-    let msg = fallback;
-    try { const t = await res.text(); if (t) msg = t; } catch { /* ignore */ }
-    throw new APIError(res.status, res.statusText, msg);
-}
-
 async function authFetch(path: string, options: RequestInit = {}): Promise<Response> {
     const res = await fetch(`${getApiBase()}${path}`, { credentials: 'include', ...options });
-    return throwIfNotOk(res, `HTTP ${res.status}`);
+    return throwIfNotOk(res);
 }
 
 async function postJSON(path: string, body: unknown): Promise<void> {

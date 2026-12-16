@@ -25,7 +25,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 function errorResponse(status: number, statusText: string, body = ''): Response {
-    return new Response(body, { status, statusText });
+    return body ? Response.json(body, { status, statusText }) : new Response(null, { status, statusText });
 }
 
 // Either a fixed answer for a route, or a callback re-evaluated on every call to it — for

@@ -83,7 +83,8 @@ describe('apiFetch', () => {
     });
 
     test('throws an APIError with the response body as the message on non-ok response', async () => {
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('permission denied', {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"error":"permission denied"}', {
+            headers: { 'Content-Type': 'Application/JSON; charset=utf-8' },
             status: 403,
             statusText: 'Forbidden',
         })));
@@ -91,8 +92,20 @@ describe('apiFetch', () => {
         await expect(apiFetch('summary')).rejects.toMatchObject({
             code: 403,
             status: 'Forbidden',
-            message: 'permission denied',
+            message: '{"error":"permission denied"}',
         });
+    });
+
+    test.each([
+        ['text/html', '<html>Bad Gateway</html>'],
+        ['application/json', '<html>Bad Gateway</html>'],
+        ['text/plain', '"proxy error"'],
+        ['application/jsonp', '"proxy error"'],
+    ])('uses the status for %s errors with body %s', async (type, body) => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, {
+            status: 502, headers: { 'Content-Type': type },
+        })));
+        await expect(apiFetch('summary')).rejects.toMatchObject({ code: 502, message: 'HTTP 502' });
     });
 
     test('falls back to "HTTP <status>" when the error response body is empty', async () => {

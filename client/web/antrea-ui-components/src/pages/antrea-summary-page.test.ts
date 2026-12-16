@@ -258,7 +258,7 @@ describe('AntreaSummaryPage — errors', () => {
     test('a non-403 card failure shows a danger alert carrying the error, not the permissions note', async () => {
         // The scenario the permissions note must not claim: the backend is down, so the
         // access-summary fetch fails too, every gate fails open, and every card errors out.
-        const page = await mountWith(async () => new Response('backend exploded', { status: 500 }));
+        const page = await mountWith(async () => Response.json('backend exploded', { status: 500 }));
 
         expect(hasCard(page, 'Controller')).toBe(false);
         expect(alertText(page, 'info')).toBeNull();
@@ -271,7 +271,7 @@ describe('AntreaSummaryPage — errors', () => {
             if (url.endsWith('/access-summary')) return jsonResponse(fullAccessSummary());
             if (url.endsWith('/antreacontrollerinfos/antrea-controller')) return jsonResponse(controller);
             if (url.endsWith('/antreaagentinfos')) return new Response('forbidden', { status: 403 });
-            if (url.endsWith('/featuregates')) return new Response('boom', { status: 500 });
+            if (url.endsWith('/featuregates')) return Response.json('boom', { status: 500 });
             throw new Error(`unexpected fetch to ${url}`);
         });
 
