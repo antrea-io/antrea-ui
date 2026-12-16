@@ -2329,6 +2329,17 @@ describe('AntreaFlowVisibilityPage — service map zoom controls', () => {
         expect(labels).toEqual(['Reset map', 'Zoom in', 'Zoom out', 'Fit to view']);
     });
 
+    test('reflects the selected view mode on the host when switching between routes', async () => {
+        const page = await mount(async () => sseResponse([]));
+        page.viewMode = 'map';
+        await page.updateComplete;
+        expect(page.matches('[viewmode="map"]')).toBe(true);
+
+        page.viewMode = 'list';
+        await page.updateComplete;
+        expect(page.matches('[viewmode="map"]')).toBe(false);
+    });
+
     test('observes each new map container once across scope changes', async () => {
         const observers: TestResizeObserver[] = [];
         class TestResizeObserver {
