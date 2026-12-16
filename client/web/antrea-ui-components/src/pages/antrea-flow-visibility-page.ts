@@ -1261,6 +1261,11 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
 
         .flow-list-header { display: flex; align-items: center; gap: 1rem; }
         .flow-list-scroll { max-height: 70vh; overflow-x: auto; overflow-y: auto; }
+        /* Keep the header borders with the sticky row as the body scrolls. */
+        .flow-list-scroll table { border-collapse: separate; border-spacing: 0; }
+        .flow-list-scroll thead { position: sticky; top: 0; z-index: 1; }
+        .flow-list-scroll :is(th, td):not(:first-child) { border-left: 0; }
+        .flow-list-scroll td { border-top: 0; }
         .flow-filter-input {
             padding: 6px 12px;
             border: 1px solid var(--antrea-color-border, #314351);
