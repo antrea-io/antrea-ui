@@ -1539,6 +1539,17 @@ describe('AntreaFlowVisibilityPage — viewMode', () => {
         expect(page.shadowRoot!.querySelector('#graph-svg')).not.toBeNull();
         expect(page.shadowRoot!.querySelector('.page-title')!.textContent).toBe('Service Map');
     });
+
+    test('reflects viewMode in the host viewmode attribute', async () => {
+        const page = await mount(async () => sseResponse([]));
+        page.viewMode = 'map';
+        await page.updateComplete;
+        expect(page.getAttribute('viewmode')).toBe('map');
+
+        page.viewMode = 'list';
+        await page.updateComplete;
+        expect(page.getAttribute('viewmode')).toBe('list');
+    });
 });
 
 async function mountMap(flows: Flow[], search?: string, parent?: ShadowRoot): Promise<AntreaFlowVisibilityPage> {
@@ -2327,17 +2338,6 @@ describe('AntreaFlowVisibilityPage — service map zoom controls', () => {
         const labels = Array.from(page.shadowRoot!.querySelectorAll('.map-controls button'))
             .map(b => b.getAttribute('aria-label'));
         expect(labels).toEqual(['Reset map', 'Zoom in', 'Zoom out', 'Fit to view']);
-    });
-
-    test('reflects the selected view mode on the host when switching between routes', async () => {
-        const page = await mount(async () => sseResponse([]));
-        page.viewMode = 'map';
-        await page.updateComplete;
-        expect(page.matches('[viewmode="map"]')).toBe(true);
-
-        page.viewMode = 'list';
-        await page.updateComplete;
-        expect(page.matches('[viewmode="map"]')).toBe(false);
     });
 
     test('observes each new map container once across scope changes', async () => {
