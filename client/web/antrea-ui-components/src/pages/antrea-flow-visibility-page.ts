@@ -1378,7 +1378,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         }
         .edge-connection {
             border-inline-start: 3px solid var(--outcome-color); padding: 0.4rem 0.6rem;
-            background: var(--antrea-color-bg-dark, #17242b);
+            background: color-mix(in srgb, currentColor 6%, transparent);
         }
         .connection-verdicts { display: grid; gap: 0.25rem; list-style: none; padding: 0; margin: 0.25rem 0 0; }
         .connection-outcome { color: var(--outcome-color); font-weight: 600; }
