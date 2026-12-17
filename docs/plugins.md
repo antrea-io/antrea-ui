@@ -1435,8 +1435,52 @@ The SDK exports `NodeSelection` as a discriminated union. A workload has its
 display `label` and, when known, `namespace`. A destination-only Service has
 a `name` and `namespace`. A folded `namespace` aggregate exposes its Namespace
 name. A collapsed `undisclosedNamespace` has only the disclosed Namespace name.
-For `external` and `undisclosed`, only the kind is provided. Workload labels can
-group several Pods or fall back to an address.
+For `external` and `undisclosed`, the kind is the only identity field.
+Workload labels can group several Pods or fall back to an address.
+
+When the card opens, the host supplies the node's `FlowEntry` groups in
+`node.flowEntries`. Older hosts omit this field. Each group appears once,
+including groups on edges hidden by the display limit.
+
+| Array | Selected node | Policy fields for this node |
+| --- | --- | --- |
+| `incoming` | Destination | Ingress |
+| `outgoing` | Source | Egress |
+| `internal` | Both endpoints, for example within a folded Namespace | Both |
+
+Treat the entries as read-only. The host shares them with the map. Reopen
+the card to get an updated snapshot. Each entry can represent multiple
+connections. `entry.flow.k8s` has the displayed record's policy and rule
+fields, subject to the user's access. `entry.verdicts` keeps distinct
+ingress and egress verdict pairs for the entire connection key. A key can
+be reused, so earlier verdicts can belong to different endpoints.
+
+This provider uses the SDK's policy enums to count incoming groups whose
+displayed record reports a drop by an Antrea NetworkPolicy.
+
+```ts
+import {
+    NetworkPolicyRuleAction,
+    NetworkPolicyType,
+    registerNodeCardProvider,
+} from '@antrea/ui-plugin-sdk';
+
+registerNodeCardProvider({
+    id: 'example.ingress-drops',
+    getItems(node) {
+        if (!node.flowEntries) return [];
+        const drops = node.flowEntries.incoming.filter(({ flow }) =>
+            flow.k8s.ingressNetworkPolicyType === NetworkPolicyType.ANP &&
+            flow.k8s.ingressNetworkPolicyRuleAction === NetworkPolicyRuleAction.Drop
+        );
+        return [{
+            kind: 'value',
+            label: 'Incoming groups dropped by Antrea NetworkPolicy',
+            value: String(drops.length),
+        }];
+    },
+});
+```
 
 ## Trying it locally
 

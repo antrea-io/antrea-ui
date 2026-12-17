@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { describe, expect, test } from 'vitest';
+import * as sdk from '../../../antrea-ui-plugin-sdk/src/index';
 import {
     Flow,
     FlowType,
@@ -31,6 +32,11 @@ import {
     endpointView,
     destinationServiceView,
 } from './flow-types';
+
+test('the plugin SDK exposes the same policy names and numeric values as the flow records', () => {
+    expect(sdk.NetworkPolicyType).toEqual(NetworkPolicyType);
+    expect(sdk.NetworkPolicyRuleAction).toEqual(NetworkPolicyRuleAction);
+});
 
 function makeFlow(overrides: {
     srcIP?: string;

@@ -400,7 +400,28 @@ interface WorkloadEdge {
     ingressPolicyNames: Set<string>; egressPolicyNames: Set<string>;
     flowTypes: Set<FlowType>;
 }
-interface GraphData { nodes: WorkloadNode[]; edges: WorkloadEdge[]; edgeMap: Map<string, WorkloadEdge>; nodeMap: Map<string, WorkloadNode>; }
+interface GraphData {
+    nodes: WorkloadNode[];
+    edges: WorkloadEdge[];
+    edgeMap: Map<string, WorkloadEdge>;
+    nodeMap: Map<string, WorkloadNode>;
+    internalEntries: Map<string, FlowEntry[]>;
+}
+
+// Use the whole graph, including edges hidden by the display limit. Collect only for the open card.
+function nodeFlowEntries(graph: GraphData, id: string) {
+    const incoming: FlowEntry[] = [];
+    const outgoing: FlowEntry[] = [];
+    for (const edge of graph.edges) {
+        if (edge.source === id) outgoing.push(...edge.connections);
+        else if (edge.target === id) incoming.push(...edge.connections);
+    }
+    return Object.freeze({
+        incoming: Object.freeze(incoming),
+        outgoing: Object.freeze(outgoing),
+        internal: Object.freeze(graph.internalEntries.get(id) ?? []),
+    });
+}
 
 /** One end of a flow, before it is turned into a node: a collapsed end's node id can depend on
  * the other end's, so the two have to be described before either is resolved. */
@@ -501,6 +522,7 @@ function addressesLabel(addresses: Set<string>): string {
 function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<string>()): GraphData {
     const nodeMap = new Map<string, WorkloadNode>();
     const edgeMap = new Map<string, WorkloadEdge>();
+    const internalEntries = new Map<string, FlowEntry[]>();
     // Ids that some end reached as a workload rather than through a destination Service.
     const workloadIds = new Set<string>();
     for (const entry of entries) {
@@ -537,6 +559,10 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
         const forward = forwardBytes(entry);
         const reverse = reverseBytes(entry);
         if (srcId === dstId) {
+            // Same-node traffic has no edge to retain its entries.
+            const group = internalEntries.get(srcId);
+            if (group) group.push(entry);
+            else internalEntries.set(srcId, [entry]);
             const internal = nodeMap.get(srcId)?.internal;
             if (internal) {
                 internal.connections += connections;
@@ -581,7 +607,7 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
             node.detail = `${shownCount(connections, estimated)} internal · ${shownCount(denied, estimated)} denied`;
         }
     }
-    return { nodes: Array.from(nodeMap.values()), edges: Array.from(edgeMap.values()), edgeMap, nodeMap };
+    return { nodes: Array.from(nodeMap.values()), edges: Array.from(edgeMap.values()), edgeMap, nodeMap, internalEntries };
 }
 
 function formatBitRate(bps: number): string {
@@ -3525,7 +3551,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         event.preventDefault();
         event.stopPropagation();
         const request = new AbortController();
-        const selection = Object.freeze(nodeToSelection(node));
+        const selection = Object.freeze({
+            ...nodeToSelection(node),
+            flowEntries: this.nodeCardProviders.length ? nodeFlowEntries(this._graphRef, node.id) : undefined,
+        });
         const reportSessionExpired = () => {
             if (!request.signal.aborted) this.dispatchSessionExpired();
         };

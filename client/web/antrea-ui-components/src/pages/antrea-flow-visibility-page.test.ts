@@ -1799,7 +1799,7 @@ describe('Service Map plugin node cards', () => {
         expect(open(node)).toBe(true);
         await page.updateComplete;
         expect(root.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Details for namespace dev');
-        expect(getItems.mock.calls[0][0]).toEqual({ kind: 'namespace', namespace: 'dev' });
+        expect(getItems.mock.calls[0][0]).toMatchObject({ kind: 'namespace', namespace: 'dev' });
         if (gesture === 'click') click(expand);
         else expand.dispatchEvent(new KeyboardEvent('keydown', { key: gesture, cancelable: true, bubbles: true }));
         await page.updateComplete;
@@ -2114,13 +2114,71 @@ describe('Service Map plugin node cards', () => {
         expect(mapRows(root)).toContain('Incoming ports: TCP(80)');
     });
 
+    test('groups entries by direction for a folded Namespace, including hidden edges and internal traffic', async () => {
+        const page = await mountMap([
+            makeFlow({ id: 'in', srcNs: 'prod', dstNs: 'dev', dstPort: 80 }),
+            makeFlow({ id: 'out', srcNs: 'dev', dstNs: 'prod', dstPort: 81 }),
+            makeFlow({ id: 'internal', srcNs: 'dev', dstNs: 'dev', dstPort: 82 }),
+            makeFlow({ id: 'unrelated', srcNs: 'prod', dstNs: 'other', dstPort: 83 }),
+        ], '/?namespace=_all');
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => []);
+        page.nodeCardProviders = [{ id: 'flows', getItems }];
+        const state = page as unknown as { _edgeLimit: number; _busiestEdges: Set<string> };
+        state._busiestEdges.clear();
+        state._edgeLimit = 1;
+        await page.updateComplete;
+        const root = page.shadowRoot!;
+        expect(root.querySelectorAll('.edges path')).toHaveLength(1);
+        open(root.querySelector('.node-body[aria-label="Highlight edges of namespace dev"]')!);
+        const entries = getItems.mock.calls[0][0].flowEntries!;
+        expect(entries.incoming.map(entry => entry.flow.id)).toEqual(['in']);
+        expect(entries.outgoing.map(entry => entry.flow.id)).toEqual(['out']);
+        expect(entries.internal.map(entry => entry.flow.id)).toEqual(['internal']);
+        expect(Object.isFrozen(entries)).toBe(true);
+        expect(Object.values(entries).every(Object.isFrozen)).toBe(true);
+    });
+
+    test('a Service receives the displayed flow and existing verdict history once per key at card open', async () => {
+        const first = makeFlow({ destService: 'shop/web:http', ingressPolicy: 'first' });
+        const second = makeFlow({ destService: 'shop/web:http', ingressPolicy: 'second', srcPort: 23456 });
+        second.k8s.ingressNetworkPolicyRuleName = 'allow-http';
+        const page = await mountMap([first, second]);
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => []);
+        page.nodeCardProviders = [{ id: 'flows', getItems }];
+        await page.updateComplete;
+        const service = page.shadowRoot!.querySelector('.node-body[aria-label="Highlight edges of shop/web"]')!;
+        open(service);
+        const entries = getItems.mock.calls[0][0].flowEntries!;
+        expect(entries).toMatchObject({
+            incoming: [{
+                flow: { k8s: { ingressNetworkPolicyRuleName: 'allow-http' } },
+                verdicts: [{ ingress: { name: 'first' } }, { ingress: { name: 'second' } }],
+            }],
+            outgoing: [], internal: [],
+        });
+
+        const store = new FlowStore();
+        store.upsert(first);
+        (page as unknown as { _entries: FlowEntry[] })._entries = store.getAll();
+        await page.updateComplete;
+        expect(getItems).toHaveBeenCalledTimes(1);
+        expect(entries.incoming[0].flow.id).toBe(second.id);
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        await page.updateComplete;
+        open(service);
+        expect(getItems.mock.calls[1][0].flowEntries!.incoming).toEqual(store.getAll());
+    });
+
     test('passes only disclosed node identities and dismisses a card when its node disappears', async () => {
         const page = await mountMap(everyKind.namespaced.flows());
         const getItems = vi.fn<NodeCardProvider['getItems']>(() => [{ kind: 'value', label: 'Row', value: '1' }]);
         page.nodeCardProviders = [{ id: 'test', getItems }];
         await page.updateComplete;
         for (const node of page.shadowRoot!.querySelectorAll('g.node-body')) open(node);
-        expect(getItems.mock.calls.map(([node]) => node)).toEqual(expect.arrayContaining([
+        expect(getItems.mock.calls.map(([{ flowEntries, ...identity }]) => {
+            expect(flowEntries).toBeDefined();
+            return identity;
+        })).toEqual(expect.arrayContaining([
             { kind: 'workload', label: 'client', namespace: 'default' },
             { kind: 'service', name: 'web', namespace: 'shop' },
             { kind: 'undisclosedNamespace', namespace: 'hidden' }, { kind: 'undisclosed' }, { kind: 'external' },

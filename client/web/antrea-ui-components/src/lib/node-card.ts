@@ -13,16 +13,28 @@
 // limitations under the License.
 
 import type { AccessSummary } from './access-api.js';
+import type { FlowEntry } from './flow-store.js';
 import { allowsPluginItem, parseAccessRequirements, type PluginAccessRequirement } from './plugin-access.js';
 
 /** Only the identity displayed by the graph. A workload label may be derived from a Pod name. */
-export type NodeSelection =
+type NodeIdentity =
     | { readonly kind: 'workload'; readonly label: string; readonly namespace?: string }
     | { readonly kind: 'service'; readonly name: string; readonly namespace: string }
     | { readonly kind: 'namespace'; readonly namespace: string }
     | { readonly kind: 'undisclosedNamespace'; readonly namespace: string }
     | { readonly kind: 'external' }
     | { readonly kind: 'undisclosed' };
+
+/** The node and its flow groups when the card opened. */
+export type NodeSelection = NodeIdentity & {
+    /** Entries are shared with the Flow List. Treat them as read-only. Older hosts omit this field. */
+    readonly flowEntries?: {
+        readonly incoming: readonly FlowEntry[];
+        readonly outgoing: readonly FlowEntry[];
+        /** Both endpoints map to this node. These entries appear only here. */
+        readonly internal: readonly FlowEntry[];
+    };
+};
 
 export type NodeCardItem =
     | { readonly kind: 'value'; readonly label: string; readonly value: string }
