@@ -194,7 +194,7 @@ export class AntreaNamespacePicker extends LitElement {
                     @keydown=${(e: KeyboardEvent) => this._onKeydown(e)}>
                 ${open ? html`
                     <ul id="${id}-list" class="combobox-list" role="listbox">
-                        ${items.length === 0 ? html`<li class="combobox-empty">${this.access ? 'No matching namespaces' : 'Loading namespaces…'}</li>` : nothing}
+                        ${items.length === 0 && this.access ? html`<li class="combobox-empty">No matching namespaces</li>` : nothing}
                         ${items.map((item, i) => html`
                             <li id="${id}-opt-${i}" role="option" data-value=${item.value}
                                 aria-selected=${item.value === value ? 'true' : 'false'}
@@ -202,6 +202,7 @@ export class AntreaNamespacePicker extends LitElement {
                                 @mousedown=${(e: Event) => e.preventDefault()}
                                 @click=${() => this._choose(item.value)}>${item.label}</li>
                         `)}
+                        ${this.access ? nothing : html`<li class="combobox-empty">Loading namespaces…</li>`}
                         ${this._search.more ? html`<li class="combobox-empty">${this._query.trim() ? 'More matches, keep typing' : 'Showing the first 10 - type to search'}</li>` : nothing}
                     </ul>
                 ` : nothing}

@@ -1030,6 +1030,24 @@ describe('AntreaFlowVisibilityPage — the scope in the URL', () => {
         expect(window.location.search).toBe('');
     });
 
+    test('the loading row follows the URL scope until the namespace list arrives', async () => {
+        const fetchMock = vi.fn(async () => sseResponse([]));
+        let release!: () => void;
+        const pending = new Promise<void>(r => { release = r; });
+        const page = await mount(fetchMock, {
+            search: '/?namespace=ns-a',
+            flowAccess: () => flowAccessFixture({ clusterWide: 'denied', lister: { names: ['ns-a', 'ns-b'], pending } }),
+        });
+        const menu = () => page.shadowRoot!.querySelector('#observed-ns-list')!;
+        expect((await scopeMenu(page)).map(o => o.value)).toEqual(['ns-a']);
+        expect(menu().lastElementChild!.textContent).toBe('Loading namespaces…');
+
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await scopeMenu(page)).map(o => o.value)).toEqual(['ns-a', 'ns-b']);
+        expect(menu().textContent).not.toContain('Loading namespaces…');
+    });
+
     // The router has not delivered the pick to locationSearch yet. A late list must still
     // honour the user's choice.
     test('a scope picked while the namespace list loads is kept when it arrives', async () => {
