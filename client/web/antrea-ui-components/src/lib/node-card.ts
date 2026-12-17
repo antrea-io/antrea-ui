@@ -13,16 +13,31 @@
 // limitations under the License.
 
 import type { AccessSummary } from './access-api.js';
+import type { PolicyVerdict } from './flow-store.js';
 import { allowsPluginItem, parseAccessRequirements, type PluginAccessRequirement } from './plugin-access.js';
 
 /** Only the identity displayed by the graph. A workload label may be derived from a Pod name. */
-export type NodeSelection =
+type NodeIdentity =
     | { readonly kind: 'workload'; readonly label: string; readonly namespace?: string }
     | { readonly kind: 'service'; readonly name: string; readonly namespace: string }
     | { readonly kind: 'namespace'; readonly namespace: string }
     | { readonly kind: 'undisclosedNamespace'; readonly namespace: string }
     | { readonly kind: 'external' }
     | { readonly kind: 'undisclosed' };
+
+/** NodePolicy describes one named policy and rule reported at the selected end of a flow. */
+export type NodePolicy = Readonly<PolicyVerdict & {
+    direction: 'ingress' | 'egress';
+    namespace: string;
+    uid: string;
+    ruleName: string;
+}>;
+
+/** NodeSelection captures the displayed identity and flow policies when the card opened. */
+export type NodeSelection = NodeIdentity & {
+    /** Incoming flows contribute ingress, outgoing flows egress, and internal flows both. Older hosts omit this field. */
+    readonly policies?: readonly NodePolicy[];
+};
 
 export type NodeCardItem =
     | { readonly kind: 'value'; readonly label: string; readonly value: string }

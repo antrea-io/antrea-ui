@@ -1759,7 +1759,7 @@ describe('Service Map plugin node cards', () => {
         expect(open(node)).toBe(true);
         await page.updateComplete;
         expect(root.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Details for namespace dev');
-        expect(getItems.mock.calls[0][0]).toEqual({ kind: 'namespace', namespace: 'dev' });
+        expect(getItems.mock.calls[0][0]).toEqual({ kind: 'namespace', namespace: 'dev', policies: [] });
         if (gesture === 'click') click(expand);
         else expand.dispatchEvent(new KeyboardEvent('keydown', { key: gesture, cancelable: true, bubbles: true }));
         await page.updateComplete;
@@ -2052,13 +2052,85 @@ describe('Service Map plugin node cards', () => {
         expect(requests[3].signal.aborted).toBe(true);
     });
 
+    test('a Service excludes peer egress and withheld ingress policies', async () => {
+        const flow = makeFlow({
+            destService: 'shop/web:http', egressPolicy: 'client-policy',
+            ingressPolicyType: NetworkPolicyType.ACNP, ingressAction: NetworkPolicyRuleAction.Drop,
+        });
+        flow.k8s.egressNetworkPolicyRuleName = 'allow-http';
+        const page = await mountMap([flow]);
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => []);
+        page.nodeCardProviders = [{ id: 'policies', getItems }];
+        await page.updateComplete;
+        for (const node of page.shadowRoot!.querySelectorAll('g.node-body')) open(node);
+        const service = getItems.mock.calls.map(([node]) => node).find(node => node.kind === 'service');
+        expect(service).toMatchObject({ name: 'web', namespace: 'shop', policies: [] });
+        const client = getItems.mock.calls.map(([node]) => node).find(node => node.kind === 'workload');
+        expect(client).toMatchObject({
+            policies: [{
+                direction: 'egress', name: 'client-policy', ruleName: 'allow-http', action: NetworkPolicyRuleAction.Allow,
+            }],
+        });
+    });
+
+    test('a workload reusing a Pod IP does not inherit its previous policies', async () => {
+        const page = await mountMap([
+            makeFlow({ srcPod: 'previous', egressPolicy: 'old', ingressPolicy: 'first' }),
+            makeFlow({ srcPod: 'current', egressPolicy: 'new', ingressPolicy: 'second' }),
+        ]);
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => []);
+        page.nodeCardProviders = [{ id: 'policies', getItems }];
+        await page.updateComplete;
+        for (const node of page.shadowRoot!.querySelectorAll('g.node-body')) open(node);
+        const nodes = getItems.mock.calls.map(([node]) => node);
+        expect(nodes).toEqual(expect.arrayContaining([
+            expect.objectContaining({ label: 'current', policies: [expect.objectContaining({ name: 'new' })] }),
+            expect.objectContaining({ label: 'server', policies: [
+                expect.objectContaining({ name: 'first' }), expect.objectContaining({ name: 'second' }),
+            ] }),
+        ]));
+    });
+
+    test('a folded node reports distinct rules on incoming, outgoing and internal flows', async () => {
+        const first = makeFlow({ srcNs: 'prod', dstNs: 'dev', ingressPolicy: 'in', egressPolicy: 'peer-out', dstPort: 80 });
+        Object.assign(first.k8s, { ingressNetworkPolicyNamespace: 'dev', ingressNetworkPolicyUid: 'uid',
+            ingressNetworkPolicyRuleName: 'first' });
+        const second = { ...first, k8s: { ...first.k8s, ingressNetworkPolicyRuleName: 'second' } };
+        const page = await mountMap([
+            first, second, { ...first, transport: { ...first.transport, destinationPort: 81 } },
+            makeFlow({ srcNs: 'dev', dstNs: 'prod', egressPolicy: 'out', ingressPolicy: 'peer-in', dstPort: 82 }),
+            makeFlow({ srcNs: 'dev', dstNs: 'dev', ingressPolicy: 'internal', egressPolicy: 'internal-out', dstPort: 83 }),
+            makeFlow({ srcNs: 'prod', dstNs: 'other', ingressPolicy: 'unrelated', dstPort: 84 }),
+        ], '/?namespace=_all');
+        const getItems = vi.fn<NodeCardProvider['getItems']>(() => []);
+        page.nodeCardProviders = [{ id: 'policies', getItems }];
+        await page.updateComplete;
+        open(page.shadowRoot!.querySelector('.node-body[aria-label="Highlight edges of namespace dev"]')!);
+        const { policies } = getItems.mock.calls[0][0];
+        expect(policies).toHaveLength(5);
+        expect(policies).toEqual(expect.arrayContaining([
+            ...['first', 'second'].map(ruleName => ({
+                direction: 'ingress', name: 'in', namespace: 'dev', uid: 'uid', ruleName,
+                type: NetworkPolicyType.K8s, action: NetworkPolicyRuleAction.Allow,
+            })),
+            expect.objectContaining({ direction: 'egress', name: 'out' }),
+            expect.objectContaining({ direction: 'ingress', name: 'internal' }),
+            expect.objectContaining({ direction: 'egress', name: 'internal-out' }),
+        ]));
+        expect(Object.isFrozen(policies)).toBe(true);
+        expect(Object.isFrozen(policies![0])).toBe(true);
+    });
+
     test('passes only disclosed node identities and dismisses a card when its node disappears', async () => {
         const page = await mountMap(everyKind.namespaced.flows());
         const getItems = vi.fn<NodeCardProvider['getItems']>(() => [{ kind: 'value', label: 'Row', value: '1' }]);
         page.nodeCardProviders = [{ id: 'test', getItems }];
         await page.updateComplete;
         for (const node of page.shadowRoot!.querySelectorAll('g.node-body')) open(node);
-        expect(getItems.mock.calls.map(([node]) => node)).toEqual(expect.arrayContaining([
+        expect(getItems.mock.calls.map(([{ policies, ...identity }]) => {
+            expect(policies).toEqual([]);
+            return identity;
+        })).toEqual(expect.arrayContaining([
             { kind: 'workload', label: 'client', namespace: 'default' },
             { kind: 'service', name: 'web', namespace: 'shop' },
             { kind: 'undisclosedNamespace', namespace: 'hidden' }, { kind: 'undisclosed' }, { kind: 'external' },

@@ -1431,12 +1431,70 @@ contributes nothing. Pass the supplied `AbortSignal` to any fetch so closing
 the card or switching nodes cancels the request. Links can be relative to the
 document base or absolute HTTP(S) URLs.
 
-The SDK exports `NodeSelection` as a discriminated union. A workload has its
-display `label` and, when known, `namespace`. A destination-only Service has
-a `name` and `namespace`. A folded `namespace` aggregate exposes its Namespace
-name. A collapsed `undisclosedNamespace` has only the disclosed Namespace name.
-For `external` and `undisclosed`, only the kind is provided. Workload labels can
-group several Pods or fall back to an address.
+The identity fields in `NodeSelection` depend on `node.kind`.
+
+| Kind | Identity |
+| --- | --- |
+| `namespace`, `undisclosedNamespace` | `node.namespace` |
+| `service` | `node.name` and `node.namespace` |
+| `workload` | `node.label` and, when known, `node.namespace` |
+| `external`, `undisclosed` | No resource name |
+
+A workload label can represent several Pods or fall back to an address.
+
+`node.policies` lists distinct policy verdicts observed at the selected node
+when the card opens. It includes ingress for incoming flows, egress for
+outgoing flows and both for internal flows. Reopen the card to refresh this
+read-only snapshot. Older hosts omit `policies`.
+
+Each `NodePolicy` has a `direction` (`ingress` or `egress`), `name`, `namespace`,
+`uid`, `type`, `ruleName` and `action`. A policy can appear more than once if
+different rules or actions matched. Policies without a disclosed name are
+omitted. The namespace, UID and rule name can be empty.
+
+The SDK exports numeric enums for `policy.type` and `policy.action`.
+
+| `NetworkPolicyType` | Value | Policy kind |
+| --- | --- | --- |
+| `Unspecified` | 0 | Unspecified |
+| `K8s` | 1 | Kubernetes NetworkPolicy |
+| `ANP` | 2 | Antrea NetworkPolicy |
+| `ACNP` | 3 | Antrea ClusterNetworkPolicy |
+| `K8sCNP` | 4 | Kubernetes ClusterNetworkPolicy |
+
+| `NetworkPolicyRuleAction` | Value |
+| --- | --- |
+| `NoAction` | 0 |
+| `Allow` | 1 |
+| `Drop` | 2 |
+| `Reject` | 3 |
+
+This provider counts distinct Antrea NetworkPolicy verdicts with a Drop
+action on the selected node.
+
+```ts
+import {
+    NetworkPolicyRuleAction,
+    NetworkPolicyType,
+    registerNodeCardProvider,
+} from '@antrea/ui-plugin-sdk';
+
+registerNodeCardProvider({
+    id: 'example.drop-verdicts',
+    getItems(node) {
+        if (!node.policies) return [];
+        const drops = node.policies.filter(policy =>
+            policy.type === NetworkPolicyType.ANP &&
+            policy.action === NetworkPolicyRuleAction.Drop
+        );
+        return [{
+            kind: 'value',
+            label: 'Antrea NetworkPolicy drop verdicts',
+            value: String(drops.length),
+        }];
+    },
+});
+```
 
 ## Trying it locally
 
