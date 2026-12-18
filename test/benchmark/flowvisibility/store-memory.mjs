@@ -71,6 +71,16 @@ function report(group, member, step) {
     };
 }
 
+// Older checkouts default to cumulative counters and need an explicit mode.
+// Probe a separate store so the delta-only API gets its default rate settings.
+function legacyCounterMode() {
+    const probe = new FlowStore();
+    const flow = report(0, 0, 0);
+    probe.upsertBatch([flow]);
+    return probe.getAll()[0].flow.stats.octetTotalCount === flow.stats.octetDeltaCount ? undefined : 'deltas';
+}
+const counterMode = legacyCounterMode();
+
 function fill(store, groupCount) {
     // Decode batches as in the browser, so members do not share strings and nested objects
     // simply because the synthetic generator uses the same literals.
@@ -81,12 +91,12 @@ function fill(store, groupCount) {
             for (let member = 0; member < members; member++) {
                 batch.push(report(group, member, step));
                 if (batch.length === 256) {
-                    store.upsertBatch(JSON.parse(JSON.stringify(batch)), false, 'deltas');
+                    store.upsertBatch(JSON.parse(JSON.stringify(batch)), false, counterMode);
                     batch = [];
                 }
             }
         }
-        if (batch.length) store.upsertBatch(JSON.parse(JSON.stringify(batch)), false, 'deltas');
+        if (batch.length) store.upsertBatch(JSON.parse(JSON.stringify(batch)), false, counterMode);
     }
 }
 

@@ -48,12 +48,11 @@ type FlowSource struct {
 	// Watch and List are the capabilities the source serves: live streams (follow=true) and
 	// finite queries (follow=false).
 	Watch, List bool
-	// Counters is how the source reports traffic, copied onto every event of its streams:
-	// apisv1.FlowCountersTotals or apisv1.FlowCountersDeltas.
-	Counters         string
+	// ExportIntervalMs is the expected interval in milliseconds between active flow exports on live streams.
 	ExportIntervalMs int64
-	RateWindowMs     int64
-	Subscriber       FlowStreamSubscriber
+	// RateWindowMs is the throughput averaging window in milliseconds for live streams.
+	RateWindowMs int64
+	Subscriber   FlowStreamSubscriber
 }
 
 func (s *FlowSource) supports(follow bool) bool {
@@ -124,8 +123,7 @@ func (s *RoutedSubscriber) Subscribe(ctx context.Context, scope *FlowStreamScope
 			}
 			return nil
 		}, func(event apisv1.FlowStreamEvent) error {
-			event.Counters = source.Counters
-			if filter.following() && source.Counters == apisv1.FlowCountersDeltas {
+			if filter.following() {
 				event.ExportIntervalMs = source.ExportIntervalMs
 				event.RateWindowMs = source.RateWindowMs
 			}

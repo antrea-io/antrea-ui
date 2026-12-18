@@ -71,13 +71,9 @@ must:
   them as retryable and reports them as `flow_source_unavailable`. It never
   falls back to another source.
 
-A source reports traffic in one of two ways, which the configuration declares
-as `counters`, since `FlowStreamService` offers no way to discover it. With
-`totals`, the default, each record carries the connection's cumulative
-`octet_total_count` and `packet_total_count`, and
-the UI shows those of a connection's latest record. With `deltas`, the UI sums
-the delta counters of every record it receives for a connection key, in either
-direction, and shows the sums as the totals. A `deltas` source must:
+Every source must report byte and packet deltas in both directions. The UI
+sums these deltas for each connection key and ignores any cumulative totals
+the source supplies. Each source must:
 
 - Give the delta counters their IPFIX meaning (`octetDeltaCount` and
   `packetDeltaCount`, IEs 1 and 2, and their reverse IEs under enterprise
@@ -111,12 +107,12 @@ a HyperLogLog estimate (about 13% standard error per group).
 idle correlated connection to be counted twice. Uncorrelated denied retries
 can still have different start times after an inactive timeout.
 
-The Flow Aggregator shorthand selects `deltas`. On reconnect, buffered records
-rebuild sums and connection counts. The busiest edges can change during
-replay. Verdict history survives reconnects. Eviction loses a group's history,
-sums, samples and counts. Missing delta records leave totals incomplete.
+On reconnect, buffered records rebuild sums and connection counts. The
+busiest edges can change during replay. Verdict history survives reconnects.
+Eviction loses a group's history, sums, samples and counts. Missing delta
+records leave totals incomplete.
 
-Live delta throughput averages the change in the group's byte sum over
+Live throughput averages the change in the group's byte sum over
 `rateWindow` ending at its latest record time. The first export after a gap
 spreads traffic over `exportInterval`. Late records add bytes to the newest
 sample, so replaying records older than the window can temporarily inflate

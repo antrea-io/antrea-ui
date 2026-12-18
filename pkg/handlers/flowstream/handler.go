@@ -613,7 +613,6 @@ func (h *SSEHandler) StreamFlows(c *gin.Context) {
 				received += uint64(len(event.Flows))
 				flowEvt := apisv1.FlowStreamEvent{
 					Flows:            event.Flows,
-					Counters:         event.Counters,
 					ExportIntervalMs: event.ExportIntervalMs,
 					RateWindowMs:     event.RateWindowMs,
 				}

@@ -206,7 +206,6 @@ reported here so that helm install fails rather than a Pod crashing. */ -}}
 {{- $sources = append $sources (dict
   "name" "flow-aggregator"
   "capabilities" (list "watch")
-  "counters" "deltas"
   "exportInterval" .Values.flowAggregator.exportInterval
   "rateWindow" .Values.flowAggregator.rateWindow
   "address" .Values.flowAggregator.address

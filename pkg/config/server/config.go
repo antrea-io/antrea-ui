@@ -107,12 +107,11 @@ type FlowSourceConfig struct {
 	// Capabilities lists what the source serves: FlowSourceCapabilityWatch and/or
 	// FlowSourceCapabilityList. At least one is required.
 	Capabilities []string
-	// Counters is how the source reports traffic: apisv1.FlowCountersTotals, the default when
-	// empty, or apisv1.FlowCountersDeltas. FlowStreamService offers no way to discover it.
-	Counters       string
+	// ExportInterval is the expected interval between active flow exports on live streams. It defaults to 60s.
 	ExportInterval *time.Duration
-	RateWindow     *time.Duration
-	Address        string
+	// RateWindow is the throughput averaging window for live streams. It defaults to 120s.
+	RateWindow *time.Duration
+	Address    string
 	// CAConfigMap is the name of the ConfigMap (in Namespace) containing the CA
 	// certificate (key: ca.crt) used to verify the FlowStreamService server cert. The backend
 	// watches it: it starts without it, flow requests fail until it exists, and the connections
@@ -134,7 +133,7 @@ type FlowSourceConfig struct {
 	InsecureSkipVerify bool
 }
 
-// RateIntervals returns the export cadence and averaging window for live delta records.
+// RateIntervals returns the export cadence and averaging window for live streams.
 func (c *FlowSourceConfig) RateIntervals() (time.Duration, time.Duration) {
 	interval, window := time.Minute, 2*time.Minute
 	if c.ExportInterval != nil {
@@ -433,10 +432,6 @@ func validateFlowSources(sources []FlowSourceConfig) error {
 				return fmt.Errorf("flowSources[%d] (%s) has an unknown capability %q: must be %q or %q",
 					i, source.Name, capability, FlowSourceCapabilityWatch, FlowSourceCapabilityList)
 			}
-		}
-		if source.Counters != "" && source.Counters != apisv1.FlowCountersTotals && source.Counters != apisv1.FlowCountersDeltas {
-			return fmt.Errorf("flowSources[%d] (%s) has unknown counters %q: must be %q or %q",
-				i, source.Name, source.Counters, apisv1.FlowCountersTotals, apisv1.FlowCountersDeltas)
 		}
 		interval, window := source.RateIntervals()
 		if interval.Milliseconds() <= 0 || window.Milliseconds() <= interval.Milliseconds() {

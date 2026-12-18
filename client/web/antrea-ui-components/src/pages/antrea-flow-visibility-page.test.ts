@@ -130,8 +130,8 @@ function sseResponse(chunks: string[], status = 200): Response {
     return new Response(stream, { status });
 }
 
-function flowEventChunk(flows: Flow[], counters?: 'totals' | 'deltas'): string {
-    return `event: flow\ndata: ${JSON.stringify({ flows, counters })}\n\n`;
+function flowEventChunk(flows: Flow[]): string {
+    return `event: flow\ndata: ${JSON.stringify({ flows })}\n\n`;
 }
 
 /** Ticks an option of the open filter menu by its label. */
@@ -2053,7 +2053,7 @@ describe('Service Map plugin node cards', () => {
         expect(requests[3].signal.aborted).toBe(true);
     });
 
-    test('a node retains totals bytes across partial replay while peers reflect new records', async () => {
+    test('a node counts only replayed bytes and peers after reconnect', async () => {
         const flows = [makeFlow(), makeFlow({ dstPort: 443 }), makeFlow({ srcIP: '10.0.0.3', srcPod: 'probe-abc12' })];
         const page = await mountMap(flows);
         const root = page.shadowRoot!;
@@ -2066,12 +2066,12 @@ describe('Service Map plugin node cards', () => {
         open(root.querySelector('g.node-body[aria-label="Highlight edges of default/server"]')!);
         await page.updateComplete;
         expect(mapRows(root)).toContain('No records since');
-        expect(mapRows(root)).toContain('Bytes: 300 B sent · 300 B received');
+        expect(mapRows(root)).not.toContain('Bytes:');
         store.upsert(flows[0]);
         state._entries = store.getAll();
         await page.updateComplete;
         expect(mapRows(root)).toContain('Incoming: 1 connection from 1 peer');
-        expect(mapRows(root)).toContain('Bytes: 300 B sent · 300 B received');
+        expect(mapRows(root)).toContain('Bytes: 100 B sent · 100 B received');
         expect(mapRows(root)).toContain('Incoming ports: TCP(80)');
     });
 
@@ -2258,7 +2258,7 @@ describe('Service Map plugin node cards', () => {
         await page.updateComplete;
         const body = root.querySelector('g.node-body[aria-label="Highlight edges of namespace solo"]')!;
         body.dispatchEvent(new MouseEvent('mouseenter'));
-        const summary = '0 internal connections, 0 denied, 200 B. Denied earlier.';
+        const summary = '0 internal connections, 0 denied, 0 B. Denied earlier.';
         expect(root.querySelector('#graph-tooltip')!.textContent).toContain(summary);
         open(body);
         await page.updateComplete;
@@ -2982,8 +2982,8 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
             let controller!: ReadableStreamDefaultController<Uint8Array>;
             const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
             const page = await mount(async () => new Response(stream));
-            async function send(flows: Flow[], counters?: 'totals' | 'deltas') {
-                controller.enqueue(new TextEncoder().encode(flowEventChunk(flows, counters)));
+            async function send(flows: Flow[]) {
+                controller.enqueue(new TextEncoder().encode(flowEventChunk(flows)));
                 await vi.advanceTimersByTimeAsync(1000);
                 await page.updateComplete;
             }
@@ -3012,54 +3012,33 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
         const sourceHeader = (page: AntreaFlowVisibilityPage) =>
             Array.from(page.shadowRoot!.querySelectorAll('th')).find(th => th.textContent?.includes('Source'))!;
 
-        test('live labels leave counter semantics and the rate window open until the first batch', async () => {
+        test('the rate label waits for the first batch to supply the window', async () => {
             const { page, send } = await mountLiveFlows();
             const root = page.shadowRoot!;
-            expect(root.querySelector('.status-row')!.textContent).not.toContain('latest connection’s totals');
             expect(root.querySelector('thead')!.textContent).toContain('Throughput');
             expect(root.querySelector('thead')!.textContent).not.toContain('Throughput (');
-            await send([makeFlow()], 'deltas');
+            await send([makeFlow()]);
             expect(root.querySelector('.status-row')!.textContent).toContain('Records received since');
             expect(root.querySelector('thead')!.textContent).toContain('Throughput (120s)');
         });
 
-        test('totals show the last measured throughput only after two samples', async () => {
-            const { page, send } = await mountLiveFlows();
-            await send([makeFlow()]);
-            const header = page.shadowRoot!.querySelector('thead')!;
-            expect(header.textContent).toContain('Last Throughput (120s)');
-            expect(rows(page)[0].textContent).not.toContain('bps');
-            const next = makeFlow();
-            next.endTs = '2026-03-25T00:02:00Z';
-            next.stats.octetTotalCount += 150;
-            await send([next]);
-            await vi.advanceTimersByTimeAsync(126_000);
-            page.requestUpdate();
-            await page.updateComplete;
-            expect(rows(page)[0].textContent).toContain('20 bps');
-        });
-
-        test('totals wait for another source port to leave the rate window', async () => {
+        test('the first reports from multiple source ports contribute to the same rate', async () => {
             const { page, send } = await mountLiveFlows();
             const next = makeFlow({ srcPort: 31002 });
-            next.endTs = '2026-03-25T00:01:10Z';
-            next.stats.octetTotalCount += 1000;
+            next.stats.octetDeltaCount = 300;
             await send([makeFlow(), next]);
-            expect(rows(page)[0].textContent).not.toContain('bps');
-            next.endTs = '2026-03-25T00:03:10Z';
-            next.stats.octetTotalCount += 300;
-            await send([next]);
-            expect(rows(page)[0].textContent).toContain('20 bps');
+            expect(rows(page)).toHaveLength(1);
+            expect(rows(page)[0].textContent).toContain('40 bps');
         });
 
         test('Clear discards buffered records and keeps the live stream open', async () => {
             const { page, controller, send } = await mountLiveFlows();
-            await send([makeFlow()], 'deltas');
-            controller.enqueue(new TextEncoder().encode(flowEventChunk(makeFlows(1), 'deltas')));
+            await send([makeFlow()]);
+            controller.enqueue(new TextEncoder().encode(flowEventChunk(makeFlows(1))));
             await vi.advanceTimersByTimeAsync(100);
             await click(page, clearButton(page));
             expect(page.shadowRoot!.querySelector('.status-row')!.textContent).toContain('Records received since');
-            await send([makeFlow({ srcPod: 'after-clear', dstPort: 2000 })], 'deltas');
+            await send([makeFlow({ srcPod: 'after-clear', dstPort: 2000 })]);
             expect(rows(page)).toHaveLength(1);
             expect(rows(page)[0].textContent).toContain('after-clear');
         });
@@ -3067,7 +3046,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
         test('a terminal error flushes buffered deltas without restarting expiry polling', async () => {
             const { page, controller } = await mountLiveFlows();
             const timers = vi.getTimerCount();
-            controller.enqueue(new TextEncoder().encode(flowEventChunk([makeFlow()], 'deltas') +
+            controller.enqueue(new TextEncoder().encode(flowEventChunk([makeFlow()]) +
                 'event: error\ndata: {"message":"rejected","retryable":false}\n\n'));
             controller.close();
             await vi.advanceTimersByTimeAsync(0);
@@ -3079,7 +3058,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
         test('rates in the same batch expire relative to each event’s receipt', async () => {
             const { page, controller } = await mountLiveFlows();
             function enqueue(flow: Flow) {
-                const payload = { flows: [flow], counters: 'deltas', exportIntervalMs: 250, rateWindowMs: 500 };
+                const payload = { flows: [flow], exportIntervalMs: 250, rateWindowMs: 500 };
                 controller.enqueue(new TextEncoder().encode(`event: flow\ndata: ${JSON.stringify(payload)}\n\n`));
             }
             enqueue(makeFlow({ srcPod: 'early' }));
@@ -3095,7 +3074,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
 
         test('a short window expires on the tick at its exact deadline', async () => {
             const { page, controller } = await mountLiveFlows();
-            const payload = { flows: [makeFlow()], counters: 'deltas', exportIntervalMs: 1000, rateWindowMs: 2000 };
+            const payload = { flows: [makeFlow()], exportIntervalMs: 1000, rateWindowMs: 2000 };
             controller.enqueue(new TextEncoder().encode(`event: flow\ndata: ${JSON.stringify(payload)}\n\n`));
             await vi.advanceTimersByTimeAsync(1000);
             expect(page.shadowRoot!.querySelector('thead')!.textContent).toContain('Throughput (2s)');
@@ -3150,7 +3129,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
                 flow.stats.octetDeltaCount = 150;
                 flow.reverseStats.octetDeltaCount = 0;
             }
-            await send(flows, 'deltas');
+            await send(flows);
             const root = page.shadowRoot!;
             expect(root.querySelector('.status-row')!.textContent).toMatch(/1 group · ~\d+ connections/);
             expect(root.querySelector('thead')!.textContent).toContain('Throughput (120s)');
@@ -3167,7 +3146,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
             const flow = makeFlow();
             flow.stats.octetDeltaCount = 150;
             flow.reverseStats.octetDeltaCount = 0;
-            await send([flow], 'deltas');
+            await send([flow]);
             const buttons = page.shadowRoot!.querySelectorAll<HTMLElement>('.filter-actions antrea-button');
             buttons[2].click();
             await page.updateComplete;
@@ -5311,7 +5290,7 @@ describe('a source that sends deltas only', () => {
                 deltaRecord('c', '2026-03-25T00:03:00Z', 300),
                 deltaRecord('b', '2026-03-25T00:02:00Z', 200),
                 deltaRecord('a', '2026-03-25T00:01:00Z', 100),
-            ], 'deltas'),
+            ]),
             FINITE_COMPLETE,
         ]));
         await setQuery(page, { follow: false });
@@ -5326,8 +5305,8 @@ describe('a source that sends deltas only', () => {
         let streams = 0;
         // The first connection ends after the record; the second sends it again.
         const page = await mount(async () => ++streams === 1
-            ? finiteResponse([flowEventChunk([record], 'deltas')])
-            : sseResponse([flowEventChunk([record], 'deltas')]));
+            ? finiteResponse([flowEventChunk([record])])
+            : sseResponse([flowEventChunk([record])]));
         await vi.advanceTimersByTimeAsync(2000);
         await page.updateComplete;
         expect(streams).toBe(2);
@@ -5337,7 +5316,7 @@ describe('a source that sends deltas only', () => {
     test('a live stream that reconnects shows zero totals for a row sent nothing since', async () => {
         let streams = 0;
         const page = await mount(async () => ++streams === 1
-            ? finiteResponse([flowEventChunk([deltaRecord('a', '2026-03-25T00:01:00Z', 100)], 'deltas')])
+            ? finiteResponse([flowEventChunk([deltaRecord('a', '2026-03-25T00:01:00Z', 100)])])
             : sseResponse([]));
         await vi.advanceTimersByTimeAsync(2000);
         await page.updateComplete;
@@ -5369,20 +5348,17 @@ describe('flow query state event', () => {
         expect(seen.at(-1)).toEqual({ state: 'complete', snapshotCount: 2, maxCount: 10000, truncated: false, evicted: false, droppedCount: 0 });
     });
 
-    test.each([
-        ['totals', 'older'],
-        ['deltas', 'partial'],
-    ] as const)('reports and warns about a truncated result of a source that sends %s', async (counters, totals) => {
+    test('reports and warns about a truncated result', async () => {
         const page = await mount(async () => sseResponse([]));
         const seen = collect(page);
         vi.mocked(fetch).mockImplementation(async () => finiteResponse([
-            flowEventChunk([makeFlow()], counters),
+            flowEventChunk([makeFlow()]),
             'event: complete\ndata: {"snapshotCount":1,"maxCount":1,"truncated":true}\n\n',
         ]));
         await setQuery(page, { follow: false, maxCount: 1 });
         expect(seen.at(-1)).toMatchObject({ state: 'complete', maxCount: 1, truncated: true, evicted: false });
         expect(page.shadowRoot!.textContent).toContain('Result truncated at 1 records');
-        expect(page.shadowRoot!.textContent).toContain(`Counts may be partial and some connections may show ${totals} totals.`);
+        expect(page.shadowRoot!.textContent).toContain('Counts may be partial and some connections may show partial totals.');
         expect(page.shadowRoot!.textContent).toContain('Narrow the query with filters or a shorter time window');
     });
 
@@ -5399,36 +5375,30 @@ describe('flow query state event', () => {
         expect(page.shadowRoot!.querySelector('.status-row .warn')?.textContent).toBe('5 flow records dropped by the source. Bytes and counts may be partial.');
     });
 
-    test.each([
-        ['totals', 'the oldest connections are missing.'],
-        ['deltas', 'the oldest connections are missing or show partial totals.'],
-    ] as const)('reports and warns when the store evicted connections of a source that sends %s', async (counters, warning) => {
+    test('reports and warns when the store evicted connections during a query', async () => {
         const page = await mount(async () => sseResponse([]));
         const seen = collect(page);
         (page as unknown as { _store: FlowStore })._store = new FlowStore(1);
         vi.mocked(fetch).mockImplementation(async () => finiteResponse([
-            flowEventChunk([makeFlow(), makeFlow({ srcIP: '10.0.0.9' })], counters), FINITE_COMPLETE,
+            flowEventChunk([makeFlow(), makeFlow({ srcIP: '10.0.0.9' })]), FINITE_COMPLETE,
         ]));
         await setQuery(page, { follow: false });
         expect(seen.at(-1)).toMatchObject({ state: 'complete', truncated: false, evicted: true });
-        expect(page.shadowRoot!.textContent).toContain(warning);
+        expect(page.shadowRoot!.textContent).toContain('the oldest connections are missing or show partial totals.');
         expect(page.shadowRoot!.textContent).not.toContain('oldest entries evicted');
     });
 
-    test.each([
-        ['totals', 'Store limit reached, oldest entries evicted'],
-        ['deltas', 'Store limit reached, oldest entries evicted. Bytes and counts may be partial.'],
-    ] as const)('a live stream of a source that sends %s keeps its own eviction warning and reports no eviction', async (counters, warning) => {
+    test('a live stream warns about eviction without reporting a query eviction', async () => {
         const page = await mount(async () => sseResponse([]));
         const seen = collect(page);
         (page as unknown as { _store: FlowStore })._store = new FlowStore(1);
         vi.mocked(fetch).mockImplementation(async () =>
-            sseResponse([flowEventChunk([makeFlow(), makeFlow({ srcIP: '10.0.0.9' })], counters)]));
+            sseResponse([flowEventChunk([makeFlow(), makeFlow({ srcIP: '10.0.0.9' })])]));
         await setQuery(page, { follow: true, requestId: 1 });
         await vi.advanceTimersByTimeAsync(1000);
         await page.updateComplete;
         const status = page.shadowRoot!.querySelector('.status-row')!.textContent!;
-        expect(status).toContain(warning);
+        expect(status).toContain('Store limit reached, oldest entries evicted');
         expect(status).toContain('Bytes and counts may be partial.');
         expect(seen.some(d => d.evicted)).toBe(false);
     });
@@ -5767,8 +5737,8 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
             ingressPolicy: 'deny-dns', ingressAction: NetworkPolicyRuleAction.Drop,
         });
         dropped.transport.protocolNumber = 17;
-        dropped.stats.octetTotalCount = 2048;
-        dropped.reverseStats.octetTotalCount = 0;
+        dropped.stats.octetDeltaCount = 1024;
+        dropped.reverseStats.octetDeltaCount = 0;
         await update(page, state, [allowed, dropped, dropped]);
         const root = page.shadowRoot!;
         const path = root.querySelector('.edges path')!;
@@ -5805,8 +5775,8 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         const first = makeFlow({ id: '', srcPod: 'client-abc12', srcPort: 31001, dstPort: 443, ingressAction: NetworkPolicyRuleAction.Drop });
         const second = makeFlow({ id: '', srcPod: 'client-abc12', srcPort: 31002, dstPort: 443, ingressPolicy: 'allow-client' });
         const replica = makeFlow({ id: '', srcPod: 'client-pqrst', srcIP: '10.0.0.9', srcPort: 31001, dstPort: 443, ingressPolicy: 'allow-replica' });
-        first.stats.octetTotalCount = 64;
-        second.stats.octetTotalCount = 1024;
+        first.stats.octetDeltaCount = 64;
+        second.stats.octetDeltaCount = 1024;
         await update(page, state, [first, second, replica, first]);
         const root = page.shadowRoot!;
         expect(root.querySelector('.edge-labels text')!.textContent).toContain('allowed · denied');
@@ -5817,7 +5787,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         const outcomes = (row: Element) => Array.from(row.querySelectorAll('.connection-outcome'), el => el.textContent);
         expect(rows[0].textContent).toContain('Source: default/client-abc12');
         expect(rows[0].textContent).not.toContain('31001');
-        expect(rows[0].textContent).toContain('64 B forward');
+        expect(rows[0].textContent).toContain(formatBytes(1152) + ' forward');
         expect(outcomes(rows[0])).toEqual(['Dropped', 'Allowed']);
         expect(rows[0].textContent).toContain('Ingress: allow-client (Allow)');
         expect(rows[1].textContent).toContain('Source: default/client-pqrst');
@@ -5882,29 +5852,26 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         expect(row.textContent).toContain('Ingress: deny-client (Drop)');
     });
 
-    test('a reused port across reconnects hides mixed totals in the tooltip and details', async () => {
+    test('only estimated counts explain the tilde in the summary and group rows', async () => {
         const { page, state } = await mountMap();
-        const stream = page as unknown as { _connected: boolean; _counters: string };
-        stream._connected = true;
-        stream._counters = 'totals';
-        const store = new FlowStore();
-        store.upsert(makeFlow());
-        store.restartSums();
-        const next = makeFlow();
-        next.startTs = '2026-03-25T00:01:01Z';
-        next.endTs = '2026-03-25T00:01:10Z';
-        next.stats.octetTotalCount += 1000;
-        store.upsert(next);
-        state._entries = store.getAll();
-        await page.updateComplete;
         const root = page.shadowRoot!;
-        const path = root.querySelector('.edges path')!;
-        path.dispatchEvent(new MouseEvent('mouseenter'));
-        expect(root.querySelector('#graph-tooltip')!.textContent).toContain('Last Throughput (120s): —');
-        path.dispatchEvent(new MouseEvent('click'));
+        const exact = makeFlow({ dstPort: 443 });
+        await update(page, state, [exact]);
+        root.querySelector('.edges path')!.dispatchEvent(new MouseEvent('click'));
         await page.updateComplete;
-        expect(root.querySelector('.edge-connection')!.textContent).toContain('Last Throughput (120s): —');
-        expect(root.textContent).not.toContain('800 bps');
+        const summary = () => root.querySelector('.status-row span[title]');
+        const groups = () => root.querySelectorAll('.edge-connection div[title]');
+        expect(summary()).toBeNull();
+        expect(groups()).toHaveLength(0);
+
+        const estimated = Array.from({ length: 17 }, (_, i) => makeFlow({ srcPort: 40000 + i }));
+        await update(page, state, [exact, ...estimated]);
+        expect(summary()!.getAttribute('title')).toContain('estimated connection count');
+        expect(summary()!.textContent).toContain('~');
+        expect(root.querySelectorAll('.edge-connection')).toHaveLength(2);
+        expect(groups()).toHaveLength(1);
+        expect(groups()[0].getAttribute('title')).toEqual(summary()!.getAttribute('title'));
+        expect(groups()[0].textContent).toContain('~');
     });
 
     test('a hovered edge hides throughput on disconnect without a graph update', async () => {
@@ -5925,7 +5892,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
     test('a group keeps its denial history after reconnect resets its counts', async () => {
         const { page, state } = await mountMap();
         const store = new FlowStore();
-        store.upsertBatch([makeFlow({ ingressAction: NetworkPolicyRuleAction.Drop }), makeFlow({ srcPort: 31002 })], false, 'deltas');
+        store.upsertBatch([makeFlow({ ingressAction: NetworkPolicyRuleAction.Drop }), makeFlow({ srcPort: 31002 })]);
         state._entries = store.getAll();
         await page.updateComplete;
         const root = page.shadowRoot!;
@@ -6001,7 +5968,7 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         const observer = new MutationObserver(records => mutations.push(...records));
         observer.observe(root.querySelector('.map-content')!, { subtree: true, attributes: true, childList: true });
         try {
-            const updated = { ...forward, stats: { ...forward.stats, octetTotalCount: 2048 } };
+            const updated = { ...forward, stats: { ...forward.stats, octetDeltaCount: 1948 } };
             await publish([updated]);
             expect(mutations).toHaveLength(0);
 
@@ -7139,8 +7106,8 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         const store = new FlowStore();
         store.upsertBatch([{
             ...flow,
-            stats: { ...flow.stats, octetTotalCount: 2048 },
-            reverseStats: { ...flow.reverseStats, octetTotalCount: 1024 },
+            stats: { ...flow.stats, octetDeltaCount: 2048 },
+            reverseStats: { ...flow.reverseStats, octetDeltaCount: 1024 },
         }]);
         state._entries = store.getAll();
         await page.updateComplete;

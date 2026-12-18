@@ -26,7 +26,7 @@ import type { NamespaceScopeHandle, NamespaceScopeState } from '../lib/namespace
 import { GATE_FLOWS_WATCH, GATE_FLOWS_LIST } from '../lib/access-api.js';
 import type { ScopeSelectDetail } from '../antrea-namespace-picker.js';
 import { SessionAwarePage } from '../lib/session-aware-page.js';
-import { FlowStore, FlowEntry, FlowVerdict, entryBitRate } from '../lib/flow-store.js';
+import { FlowStore, FlowEntry, FlowVerdict, RATE_WINDOW_MS, entryBitRate } from '../lib/flow-store.js';
 import { SeenNames } from '../lib/seen-names.js';
 import {
     FlowType,
@@ -48,7 +48,6 @@ import {
     FlowPeerFilter,
     FlowStreamScope,
     FlowQuery,
-    FlowCounters,
     FlowQueryStateDetail,
     FLOW_QUERY_STATE_EVENT,
     FlowFilterDirection,
@@ -767,10 +766,11 @@ function reverseBytes(entry: FlowEntry): number {
     return entry.flow.reverseStats.octetTotalCount;
 }
 
-function connectionSummary(entries: FlowEntry[]): string {
+function connectionSummary(entries: FlowEntry[]) {
     const count = entries.reduce((total, entry) => total + (entry.identities?.connections ?? 0), 0);
     const estimated = entries.some(entry => entry.identities?.estimated);
-    return `${countOf(entries.length, 'group')} · ${countOf(count, 'connection', estimated)}`;
+    const summary = `${countOf(entries.length, 'group')} · ${countOf(count, 'connection', estimated)}`;
+    return html`<span title=${estimated ? ESTIMATE_NOTE : nothing}>${summary}</span>`;
 }
 
 /**
@@ -793,7 +793,6 @@ function nodeTraffic(graph: GraphData, id: string) {
         traffic.hasEdges = true;
         if (edge.source === id) traffic.outgoingEstimated ||= edge.estimated;
         else traffic.incomingEstimated ||= edge.estimated;
-        // Totals sources retain bytes even before a group replays on reconnect.
         if (edge.source === id) {
             traffic.outgoing += edge.connectionCount;
             if (edge.connectionCount) traffic.destinations.add(edge.target);
@@ -1502,9 +1501,6 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     private _droppedBaseline = 0;
     @state() private _droppedCount = 0;
     @state() private _evictionWarning = false;
-    // How the source of the flows shown reports traffic, which tells what an incomplete finite
-    // query does to their totals.
-    @state() private _counters?: FlowCounters;
 
     // The applied peer filters, without a scope. The scope lives in _observedNs/_clusterWide and
     // is folded in by _composeFilter, which is the only thing that can build a FlowStreamFilter -
@@ -1668,7 +1664,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     private _connectedAt = Date.now();
     private _pausedAt = 0;
     private _lastRateCheck = 0;
-    private _windowMs = 120_000;
+    private _windowMs?: number;
 
     private get _since() {
         return new Date(this._connectedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -1679,8 +1675,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     }
 
     private get _rateLabel() {
-        if (!this._counters) return 'Throughput';
-        return this._counters === 'deltas' ? `Throughput (${this._windowMs / 1000}s)` : 'Last Throughput (120s)';
+        return this._windowMs ? `Throughput (${this._windowMs / 1000}s)` : 'Throughput';
     }
 
     private get _rateTime() {
@@ -1710,16 +1705,16 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         window.addEventListener('pointerdown', this._handleDocClick);
     }
 
-    private _startExpiryTimer() {
+    private _startExpiryTimer(windowMs: number) {
         clearInterval(this._expiryTimer);
         this._expiryTimer = setInterval(() => {
-            if (!this._following || this._counters !== 'deltas' || !this._connected || this._paused) return;
+            if (!this._following || !this._connected || this._paused) return;
             const now = Date.now();
             if (this._entries.some(e => e.expiresAt !== undefined && e.expiresAt > this._lastRateCheck && e.expiresAt <= now)) {
                 this._entries = this._store.getAll();
             }
             this._lastRateCheck = now;
-        }, Math.min(5000, this._windowMs / 2));
+        }, Math.min(5000, windowMs / 2));
     }
 
     protected override onSessionReady() {
@@ -1935,15 +1930,14 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._client?.stop();
         this._queryState = this._following ? 'idle' : 'loading';
         this._client = new FlowStreamClient(this._filter, {
-            onFlows: (flows, counters, settings, receivedAt) => {
-                const windowMs = settings?.rateWindowMs ?? 120_000;
-                if (this._following && counters === 'deltas' && (!this._expiryTimer || windowMs !== this._windowMs)) {
+            onFlows: (flows, settings, receivedAt) => {
+                const windowMs = settings?.rateWindowMs ?? RATE_WINDOW_MS;
+                if (this._following && (!this._expiryTimer || windowMs !== this._windowMs)) {
                     this._windowMs = windowMs;
                     // A terminal error can flush the final batch after onDisconnected.
-                    if (this._connected) this._startExpiryTimer();
+                    if (this._connected) this._startExpiryTimer(windowMs);
                 }
-                this._counters = counters;
-                this._store.upsertBatch(flows, !this._following, counters, settings, receivedAt);
+                this._store.upsertBatch(flows, !this._following, settings, receivedAt);
                 this._seenNames.recordBatch(flows);
                 if (!this._following) this._snapshotCount += flows.length;
                 this._entries = this._store.getAll();
@@ -2030,7 +2024,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._client?.stop();
         this._client = null;
         this._clearFlows();
-        this._counters = undefined;
+        this._windowMs = undefined;
         // The names the filter menus offer survive a new filter or a new mode, but are those of
         // one scope: another scope starts with none, even if its stream is refused or never opens.
         // No scope at all leaves them alone, though the menus do not offer them then: it mostly
@@ -2994,19 +2988,13 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._tooltipEl.style.top = `${event.clientY + 12}px`;
     }
 
-    private _hasMixedTotals(entry: FlowEntry) {
-        return entry.totalsRateStart !== undefined && entry.samples.length > 0
-            && entry.samples[0].t < entry.totalsRateStart;
-    }
-
     // A tooltip can open between timer ticks. Apply the deadline at render time.
     private _entryRate(entry: FlowEntry) {
-        if (entry.samples.length < 2 || this._hasMixedTotals(entry)) return '—';
+        if (entry.samples.length < 2) return '—';
         return formatBitRate(entryBitRate(entry, this._rateTime));
     }
 
     private _edgeRate(edge: WorkloadEdge) {
-        if (edge.connections.some(entry => this._hasMixedTotals(entry))) return '—';
         if (!edge.connections.some(entry => entry.samples.length >= 2)) return '—';
         const now = this._rateTime;
         return formatBitRate(edge.connections.reduce((sum, entry) => sum + entryBitRate(entry, now), 0));
@@ -3258,15 +3246,13 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                         <span class="status-dot" style="background-color:${statusColor}"></span>
                         ${statusText}
                     </span>
-                    <span title=${ESTIMATE_NOTE}>${connectionSummary(this._entries)}</span>
-                    <span class="text-muted">${!this._following ? 'Query results' : this._counters !== 'totals'
-                        ? `Records received since ${this._since}`
-                        : `Connections since ${this._since}. Bytes and packets are the latest connection’s totals.`}</span>
+                    ${connectionSummary(this._entries)}
+                    <span class="text-muted">${this._following ? `Records received since ${this._since}` : 'Query results'}</span>
                     ${!this._following ? html`<span>${this._snapshotCount} snapshots received</span>` : nothing}
                     ${this._droppedCount > 0 ? html`<span class="warn">${countOf(this._droppedCount, 'flow record')} dropped by the source. Bytes and counts may be partial.</span>` : nothing}
                     ${this._evictionWarning && this._following ? html`<span class="warn">Store limit reached, oldest entries evicted. Bytes and counts may be partial.</span>` : nothing}
-                    ${!this._following && this._truncated ? html`<span class="warn">Result truncated at ${this._resultLimit} records. Counts may be partial and some connections may show ${this._counters === 'deltas' ? 'partial' : 'older'} totals. ${NARROW_QUERY_HINT}</span>` : nothing}
-                    ${!this._following && this._evictionWarning ? html`<span class="warn">Store limit reached, so counts may be partial and the oldest connections are missing${this._counters === 'deltas' ? ' or show partial totals' : ''}. ${NARROW_QUERY_HINT}</span>` : nothing}
+                    ${!this._following && this._truncated ? html`<span class="warn">Result truncated at ${this._resultLimit} records. Counts may be partial and some connections may show partial totals. ${NARROW_QUERY_HINT}</span>` : nothing}
+                    ${!this._following && this._evictionWarning ? html`<span class="warn">Store limit reached, so counts may be partial and the oldest connections are missing or show partial totals. ${NARROW_QUERY_HINT}</span>` : nothing}
                 </div>
             </div>
         `;
@@ -3588,8 +3574,8 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             ${total === 0 ? html`<div>${hasEdges ? `No records since ${this._since}` : 'None.'}</div>` : html`
                 ${incoming ? row('Incoming', `${countOf(incoming, 'connection', incomingEstimated)} from ${countOf(sources.size, 'peer')}`) : nothing}
                 ${outgoing ? row('Outgoing', `${countOf(outgoing, 'connection', outgoingEstimated)} to ${countOf(destinations.size, 'peer')}`) : nothing}
-                ${row('Denied', `${shownCount(denied, estimated)} of ${countOf(total, 'connection', estimated)}`)}`}
-            ${total || sent || received ? row('Bytes', `${formatBytes(sent)} sent · ${formatBytes(received)} received`) : nothing}
+                ${row('Denied', `${shownCount(denied, estimated)} of ${countOf(total, 'connection', estimated)}`)}
+                ${row('Bytes', `${formatBytes(sent)} sent · ${formatBytes(received)} received`)}`}
             ${ports && node.kind !== 'namespace' ? row('Incoming ports', ports) : nothing}
             ${estimated ? html`<div>${ESTIMATE_NOTE}</div>` : nothing}`;
     }
@@ -3647,7 +3633,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 <strong>${getProtocolName(protocolNumber)}${destinationPort ? `/${destinationPort}` : ''}</strong>
                 <div>Source: ${renderRedactable(flowSource(flow))}</div>
                 <div>Destination: ${renderRedactable(flowDestination(flow))}</div>
-                <div title=${ESTIMATE_NOTE}>${countOf(identities?.connections ?? 0, 'connection', identities?.estimated)}
+                <div title=${identities?.estimated ? ESTIMATE_NOTE : nothing}>${countOf(identities?.connections ?? 0, 'connection', identities?.estimated)}
                     · ${shownCount(identities?.denied ?? 0, identities?.estimated)} denied
                     ${isDenied(entry) && !identities?.denied ? '(denied earlier)' : nothing}</div>
                 <div>${formatBytes(forwardBytes(entry))} forward · ${formatBytes(reverseBytes(entry))} reverse</div>

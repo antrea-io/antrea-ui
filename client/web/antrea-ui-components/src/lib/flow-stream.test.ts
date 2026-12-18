@@ -311,10 +311,10 @@ describe('FlowStreamClient', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(onFlows).toHaveBeenCalledTimes(1);
         expect(onFlows.mock.calls[0][0]).toHaveLength(10_000);
-        expect(onFlows.mock.calls[0][3]).toHaveLength(10_000);
+        expect(onFlows.mock.calls[0][2]).toHaveLength(10_000);
         await vi.advanceTimersByTimeAsync(1000);
         expect(onFlows.mock.calls[1][0]).toEqual([{ id: 10_000 }]);
-        expect(onFlows.mock.calls[1][3]).toEqual([received]);
+        expect(onFlows.mock.calls[1][2]).toEqual([received]);
         client.stop();
     });
 
@@ -354,29 +354,14 @@ describe('FlowStreamClient', () => {
         expect(cb.disconnected).toBe(1);
     });
 
-    test.each([
-        ['deltas', ',"counters":"deltas"', 'deltas'],
-        ['totals', ',"counters":"totals"', 'totals'],
-        ['nothing', '', 'totals'],
-    ])('passes on how the source reports traffic: an event that says %s', async (_, field, want) => {
-        stubFetch(async () => sseResponse([`event: flow\ndata: {"flows":[{"id":"a"}]${field}}\n\n`]));
-        const got: string[] = [];
-        const client = new FlowStreamClient({}, { ...makeCallbacks(), onFlows: (_flows, counters) => { got.push(counters); } }, 10);
-        client.start();
-        await vi.advanceTimersByTimeAsync(10);
-
-        expect(got).toEqual([want]);
-        client.stop();
-    });
-
-    test('passes the source rate settings along with a live delta batch', async () => {
-        const data = { flows: [{ id: 'a' }], counters: 'deltas', exportIntervalMs: 10000, rateWindowMs: 45000 };
+    test('passes the source rate settings along with a live batch', async () => {
+        const data = { flows: [{ id: 'a' }], exportIntervalMs: 10000, rateWindowMs: 45000 };
         stubFetch(async () => sseResponse([`event: flow\ndata: ${JSON.stringify(data)}\n\n`]));
         const onFlows = vi.fn();
         const client = new FlowStreamClient({ clusterWide: true }, { ...makeCallbacks(), onFlows }, 10);
         client.start();
         await vi.advanceTimersByTimeAsync(10);
-        expect(onFlows).toHaveBeenCalledWith(data.flows, 'deltas',
+        expect(onFlows).toHaveBeenCalledWith(data.flows,
             { exportIntervalMs: 10000, rateWindowMs: 45000 }, [Date.now() - 10]);
         client.stop();
     });

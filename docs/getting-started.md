@@ -61,22 +61,16 @@ only the client connections.
 
 `flowSources` is the complete configuration. Each entry needs a unique `name`,
 an `address` and `capabilities`: `watch` (live streams), `list` (finite queries),
-or both. With `counters: totals` (the default), each row shows the cumulative
-bytes and packets of the connection in its latest record.
-
-With `counters: deltas`, the UI sums the full byte and packet deltas of every
-record it receives across all connections in a row. A finite query filters
-records by end time, so a delta can include traffic from before the query's
-start time. Live sums restart on each connection to the stream and include
-buffered records replayed by the source. If the store evicts a row, its sums
-start over the next time a record arrives for it. See the
+or both. Every source must report byte and packet deltas since the previous
+report for each connection. The UI sums these deltas across all connections
+in a row. A finite query filters records by end time, so a delta can include
+traffic from before the query's start time. Live sums restart on each
+connection to the stream and include buffered records replayed by the source.
+If the store evicts a row, its sums start over the next time a record arrives
+for it. See the
 [flow source contract](../pkg/flowpb/README.md#flow-source-contract).
 
-The Helm shorthand `flowAggregator.enabled=true` selects `deltas`. When
-upgrading an explicit `flowSources` entry for the Flow Aggregator, add
-`counters: deltas` as below. Otherwise it continues to use `totals`.
-
-For live delta streams, `exportInterval` (default `60s`) describes the expected
+For live streams, `exportInterval` (default `60s`) describes the expected
 export cadence. Set `rateWindow` (default `120s`) above both `exportInterval`
 and the sum of the Flow Aggregator's `activeFlowRecordTimeout` and the
 Agent's `activeFlowExportTimeout`. Both settings must be positive. The Helm
@@ -88,7 +82,6 @@ flowAggregator:
 flowSources:
   - name: flow-aggregator
     capabilities: [watch]
-    counters: deltas
     address: flow-aggregator.flow-aggregator.svc:14740
     namespace: flow-aggregator
     caConfigMap: flow-aggregator-ca

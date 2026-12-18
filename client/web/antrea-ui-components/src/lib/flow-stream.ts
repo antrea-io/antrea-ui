@@ -95,7 +95,7 @@ export interface FlowQueryCompletion { snapshotCount: number; maxCount: number; 
  * record more to detect truncation), known once the query completes, until then it is 0. A
  * finite query is incomplete for any of three reasons: `truncated` is true when the source had
  * more records than `maxCount`; `evicted` is true when the page's store evicted connections
- * during the query, so the oldest are missing, and in delta mode the page may show
+ * during the query, so the oldest may be missing and the page may show
  * partial totals; `droppedCount` is the number of records the source reports it lost, which does
  * not end the query. Narrowing the query with filters or a shorter time window helps in each
  * case. A live stream reports none of the three. */
@@ -142,11 +142,6 @@ export function streamFilterKey(f: FlowStreamFilter): string {
     });
 }
 
-/** How a stream's source reports traffic, as the backend configures it: `totals` when each record
- * carries the connection's cumulative counters, `deltas` to sum delta counters,
- * the traffic since the previous report of the connection. */
-export type FlowCounters = 'totals' | 'deltas';
-
 export interface RateSettings {
     exportIntervalMs?: number;
     rateWindowMs?: number;
@@ -155,7 +150,7 @@ export interface RateSettings {
 export interface FlowStreamCallbacks {
     onCompleted?: (result: FlowQueryCompletion) => void;
     /** Receives batched flows and their corresponding receipt times in Unix milliseconds. */
-    onFlows: (flows: Flow[], counters: FlowCounters, settings?: RateSettings, receivedAt?: number[]) => void;
+    onFlows: (flows: Flow[], settings?: RateSettings, receivedAt?: number[]) => void;
     onError: (error: Error) => void;
     onDropped?: (droppedCount: number) => void;
     onConnected?: () => void;
@@ -179,8 +174,7 @@ export interface FlowStreamCallbacks {
 }
 
 interface SSEEvent { type: string; data: string; }
-/** `counters` is absent from a backend that predates it, whose sources all send totals. */
-interface SSEFlowEvent extends RateSettings { flows: Flow[]; counters?: string; }
+interface SSEFlowEvent extends RateSettings { flows: Flow[]; }
 interface SSEDroppedEvent { droppedCount: number; }
 /** The backend's flow-stream error payload (apisv1.FlowStreamErrorEvent). The same shape arrives
  * two ways: as the body of an SSE "error" event once the stream is open, and as the JSON body of
@@ -232,9 +226,8 @@ export class FlowStreamClient {
     private batchBuffer: Flow[] = [];
     // Record the receipt time of each flow so batching never extends its live rate.
     private receivedAt: number[] = [];
-    // How the source of the buffered flows reports traffic, from the latest "flow" event.
+    // Rate settings from the latest "flow" event in the batch.
     private settings?: RateSettings;
-    private counters: FlowCounters = 'totals';
     private batchTimer: ReturnType<typeof setInterval> | null = null;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private reconnectAttempts = 0;
@@ -315,7 +308,7 @@ export class FlowStreamClient {
         const batch = this.batchBuffer;
         const receivedAt = this.receivedAt;
         this.discardPendingFlows();
-        this.callbacks.onFlows(batch, this.counters, this.settings, receivedAt);
+        this.callbacks.onFlows(batch, this.settings, receivedAt);
     }
 
     /** Stops the client for good, for a failure that retrying cannot fix. Every terminal path goes
@@ -507,7 +500,6 @@ export class FlowStreamClient {
                     // empty for a long time without anything being wrong, which is why the
                     // "comment" case below (the backend's periodic keepalive) resets this too.
                     this.reconnectAttempts = 0;
-                    this.counters = payload.counters === 'deltas' ? 'deltas' : 'totals';
                     this.settings = { exportIntervalMs: payload.exportIntervalMs, rateWindowMs: payload.rateWindowMs };
                     const now = Date.now();
                     for (const flow of payload.flows) {
