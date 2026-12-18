@@ -338,14 +338,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@hpcc-js/wasm@npm:2.38.0":
-  version: 2.38.0
-  resolution: "@hpcc-js/wasm@npm:2.38.0"
+"@hpcc-js/wasm@npm:2.38.1":
+  version: 2.38.1
+  resolution: "@hpcc-js/wasm@npm:2.38.1"
   dependencies:
     yargs: "npm:18.2.0"
   bin:
     dot-wasm: deprecated/dot-wasm.js
-  checksum: 10c0/66e932c19fe14380f7e4a8d8b430d0048988eefd024021cdd8f4082af3706cdd9d29ec1768614dda6219ea82de8dcca8aeff47ae0d5c052b55c38af51d0219dd
+  checksum: 10c0/22c1ab8dc92c0f96be976b551fd2a5b85d19f7294231f66068577b3ac183a33162b741062f945bf422108410e2065d9ec9b4d53849d6ca798c45e5dd053c5d3e
   languageName: node
   linkType: hard
 
