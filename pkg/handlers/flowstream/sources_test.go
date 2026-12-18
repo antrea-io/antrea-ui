@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -276,16 +277,34 @@ func TestSSECompletionReportsTruncation(t *testing.T) {
 	}
 }
 
-func TestSSEFlowEventNamesTheSourceCounters(t *testing.T) {
-	for _, counters := range []string{apisv1.FlowCountersTotals, apisv1.FlowCountersDeltas} {
-		t.Run(counters, func(t *testing.T) {
+func TestSSEFlowRateSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		follow bool
+	}{
+		{"live", true},
+		{"finite", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				source := scriptedEvents([]apisv1.FlowStreamEvent{{Flows: []apisv1.Flow{{ID: "one"}}}}, nil)
-				router := &RoutedSubscriber{Sources: []FlowSource{{Name: "src", List: true, Counters: counters, Subscriber: source}}}
+				router := &RoutedSubscriber{Sources: []FlowSource{{
+					Name: "src", Watch: true, List: true, Subscriber: source,
+					ExportIntervalMs: 10000, RateWindowMs: 45000,
+				}}}
 				rr := newCloseNotifyRecorder()
-				newTestRouter(NewSSEHandler(testr.New(t), router)).ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/flows/stream?clusterWide=true&follow=false", nil))
-				require.Contains(t, rr.Body.String(), "event:flow\ndata:{\"flows\":[{\"id\":\"one\"")
-				require.Contains(t, rr.Body.String(), `"counters":"`+counters+`"`)
+				url := "/api/v1/flows/stream?clusterWide=true&follow=" + strconv.FormatBool(tc.follow)
+				newTestRouter(NewSSEHandler(testr.New(t), router)).ServeHTTP(rr, httptest.NewRequest("GET", url, nil))
+				body := rr.Body.String()
+				require.Contains(t, body, "event:flow\ndata:{\"flows\":[{\"id\":\"one\"")
+				require.NotContains(t, body, `"counters"`)
+				if tc.follow {
+					require.Contains(t, body, `"exportIntervalMs":10000`)
+					require.Contains(t, body, `"rateWindowMs":45000`)
+				} else {
+					require.NotContains(t, body, `"exportIntervalMs"`)
+					require.NotContains(t, body, `"rateWindowMs"`)
+				}
 			})
 		})
 	}
@@ -454,7 +473,7 @@ func TestNewRoutedSubscriber(t *testing.T) {
 		client := fake.NewClientset(caConfigMap("hist-ca", map[string]string{"ca.crt": string(newTestCA(t))}))
 		router, err := NewRoutedSubscriber(testr.New(t), client, []serverconfig.FlowSourceConfig{
 			{Name: "flow-aggregator", Capabilities: watch, Address: "fa.example.test:14740", InsecureSkipVerify: true},
-			{Name: "flow-history", Capabilities: list, Counters: apisv1.FlowCountersDeltas, Address: "hist.example.test:14740", CAConfigMap: "hist-ca", Namespace: "trusted", ServerName: "flow.test"},
+			{Name: "flow-history", Capabilities: list, Address: "hist.example.test:14740", CAConfigMap: "hist-ca", Namespace: "trusted", ServerName: "flow.test"},
 			{Name: "both", Capabilities: append(append([]string{}, watch...), list...), Address: "both.example.test:14740"},
 		}, nil)
 		require.NoError(t, err)
@@ -463,11 +482,11 @@ func TestNewRoutedSubscriber(t *testing.T) {
 		assert.Equal(t, "flow-aggregator", router.Sources[0].Name)
 		assert.True(t, router.Sources[0].Watch)
 		assert.False(t, router.Sources[0].List)
-		assert.Equal(t, apisv1.FlowCountersTotals, router.Sources[0].Counters, "empty counters default to totals")
+		assert.Equal(t, int64(60000), router.Sources[0].ExportIntervalMs)
+		assert.Equal(t, int64(120000), router.Sources[0].RateWindowMs)
 		assert.Equal(t, "flow-history", router.Sources[1].Name)
 		assert.False(t, router.Sources[1].Watch)
 		assert.True(t, router.Sources[1].List)
-		assert.Equal(t, apisv1.FlowCountersDeltas, router.Sources[1].Counters)
 		assert.True(t, router.Sources[2].Watch)
 		assert.True(t, router.Sources[2].List)
 		for _, source := range router.Sources {

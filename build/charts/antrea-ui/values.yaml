@@ -176,6 +176,10 @@ supportBundle:
 
 # Flow Aggregator gRPC integration (live flow visibility in the UI).
 flowAggregator:
+  # -- Expected interval between active flow exports on live streams.
+  exportInterval: 60s
+  # -- Throughput window. Must exceed exportInterval and should exceed activeFlowRecordTimeout plus activeFlowExportTimeout.
+  rateWindow: 120s
   # -- When true, the backend connects to Flow Aggregator's FlowStreamService over gRPC.
   enabled: false
   # -- gRPC address (host:port) of the FlowStreamService.
@@ -461,17 +465,17 @@ hostAliases: []
 # `flowAggregator` is shorthand for one such entry. The first source with the capability a
 # request needs is its default, and the Flow Aggregator, when enabled through `flowAggregator`,
 # always comes first. Each entry is
-# `{name, capabilities, counters, address, namespace, caConfigMap, serverName, insecureSkipVerify}`,
-# and only `counters` has a default:
+# `{name, capabilities, exportInterval, rateWindow, address, namespace, caConfigMap, serverName, insecureSkipVerify}`,
+# where live streams default to `exportInterval: 60s` and `rateWindow: 120s`.
 # `name` is a unique DNS-1123 label, used in requests as `source=<name>` (`flow-aggregator` is
 # reserved while `flowAggregator.enabled` is true); `capabilities` lists `watch` (live streams)
-# and/or `list` (finite queries), at least one; `counters` is how the source reports traffic,
-# `totals` (the default) when each record carries the connection's cumulative counters, as the
-# Flow Aggregator's do, or `deltas` when records carry only the traffic since the previous report,
-# which the UI sums: the bytes shown are then the traffic within a finite query's window, or since
-# a live stream last connected, across every connection that shares a row, and a connection
-# evicted when the UI's store is full and seen again shows only the traffic since (see the flow
-# source contract in pkg/flowpb/README.md); `address` is the gRPC address (host:port);
+# and/or `list` (finite queries), at least one. Every source must report byte and packet
+# deltas since the previous report for each connection. The UI sums these deltas across
+# all connections in a row.
+# A finite query filters by record end time, so a delta can include earlier traffic.
+# Live sums restart on reconnect and include buffered records. Eviction discards the
+# row's sums (see the flow source contract in pkg/flowpb/README.md).
+# `address` is the gRPC address (host:port);
 # `namespace` and `caConfigMap` locate a ConfigMap (key `ca.crt`) with the CA used to verify the
 # server, `namespace` is required when `caConfigMap` is set, and the chart grants the UI
 # `get`, `list` and `watch` on that ConfigMap unless `insecureSkipVerify` is set (leaving both empty

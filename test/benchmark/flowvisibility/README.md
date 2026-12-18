@@ -89,8 +89,9 @@ visible map node or flow row, lets it warm up (`--warmup`, 30s), then samples fo
 
 The default path, `/flows/map?namespace=_all`, is the cluster-wide map. It folds each identified
 Namespace into one node and shows up to 50 of the busiest edges by default. This display limit
-does not filter the stream. The page retains up to 10,000 distinct connection keys and evicts the
-least recently used entry when a new key would exceed that limit. For large runs such as `xlarge`,
+does not filter the stream. The page retains up to 10,000 distinct groups. Live streams evict
+the least recently used group. Finite queries retain the groups with the most
+recent end times. For large runs such as `xlarge`,
 check `storeEntries` and `storeEvicted` in `page-samples.jsonl` to see how many entries the map
 is built from and whether any have been evicted.
 
@@ -182,3 +183,12 @@ Traffic:
 ```bash
 bin/flowbench teardown --context kind-flowbench   # or: kind delete cluster --name flowbench
 ```
+
+### Store memory
+
+Run `node --expose-gc test/benchmark/flowvisibility/store-memory.mjs . 10000 17 2`
+from the repository root with frontend dependencies installed. The arguments
+are the checkout, group count, connections per group and reports per connection.
+Run each workload in a fresh process. Compare `retainedBytes` for the same
+delta workload across checkouts. The script also checks that every report
+contributes to the byte sum.

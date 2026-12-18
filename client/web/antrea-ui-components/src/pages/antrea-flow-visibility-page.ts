@@ -26,7 +26,7 @@ import type { NamespaceScopeHandle, NamespaceScopeState } from '../lib/namespace
 import { GATE_FLOWS_WATCH, GATE_FLOWS_LIST } from '../lib/access-api.js';
 import type { ScopeSelectDetail } from '../antrea-namespace-picker.js';
 import { SessionAwarePage } from '../lib/session-aware-page.js';
-import { FlowStore, FlowEntry, FlowVerdict, entryBitRate } from '../lib/flow-store.js';
+import { FlowStore, FlowEntry, FlowVerdict, RATE_WINDOW_MS, entryBitRate } from '../lib/flow-store.js';
 import { SeenNames } from '../lib/seen-names.js';
 import {
     FlowType,
@@ -48,7 +48,6 @@ import {
     FlowPeerFilter,
     FlowStreamScope,
     FlowQuery,
-    FlowCounters,
     FlowQueryStateDetail,
     FLOW_QUERY_STATE_EVENT,
     FlowFilterDirection,
@@ -308,7 +307,7 @@ interface WorkloadNode {
      * over-counts a Pod that restarted with a new address, and for a host-network Pod it is a
      * Node address. */
     addresses?: Set<string>;
-    internal?: { connections: number; denied: number; bytes: number };
+    internal?: { connections: number; denied: number; bytes: number; estimated?: boolean; historicalDenial?: boolean };
 }
 function nodeToSelection(node: D3Node): NodeSelection {
     switch (node.kind) {
@@ -390,10 +389,12 @@ interface OpenNodeCard {
 interface WorkloadEdge {
     source: string; target: string;
     connections: FlowEntry[];
-    readonly connectionCount: number;
+    connectionCount: number;
+    denied: number;
+    estimated: boolean;
     /** The outcome of every verdict that any of the edge's connections has been reported with. */
     outcomes: Set<ConnectionOutcome>;
-    totalBytesForward: number; totalBytesReverse: number; bitRate: number;
+    totalBytesForward: number; totalBytesReverse: number;
     protoPorts: Map<number, Set<number>>;
     // Plugins link to policies by their raw names.
     ingressPolicyNames: Set<string>; egressPolicyNames: Set<string>;
@@ -531,12 +532,18 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
                 if (address) node.addresses.add(address);
             }
         }
+        const connections = entry.identities?.connections ?? 0;
+        const denied = entry.identities?.denied ?? 0;
+        const forward = forwardBytes(entry);
+        const reverse = reverseBytes(entry);
         if (srcId === dstId) {
             const internal = nodeMap.get(srcId)?.internal;
             if (internal) {
-                internal.connections++;
-                internal.bytes += flow.stats.octetTotalCount + flow.reverseStats.octetTotalCount;
-                if (isDenied(entry)) internal.denied++;
+                internal.connections += connections;
+                internal.bytes += forward + reverse;
+                internal.denied += denied;
+                if (entry.identities?.estimated) internal.estimated = true;
+                if (isDenied(entry)) internal.historicalDenial = true;
             }
             continue;
         }
@@ -545,31 +552,34 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
         if (!edge) {
             edge = {
                 source: srcId, target: dstId, connections: [], outcomes: new Set(),
-                get connectionCount() { return this.connections.length; },
-                totalBytesForward: 0, totalBytesReverse: 0, bitRate: 0, protoPorts: new Map(),
+                connectionCount: 0, denied: 0, estimated: false,
+                totalBytesForward: 0, totalBytesReverse: 0, protoPorts: new Map(),
                 ingressPolicyNames: new Set(), egressPolicyNames: new Set(), flowTypes: new Set(),
             };
             edgeMap.set(edgeKey, edge);
         }
-        // FlowStore has already deduplicated reports by connection key.
+        // Keep the rows for paging. Each row can contribute multiple connections.
+        edge.connectionCount += connections;
+        edge.denied += denied;
+        edge.estimated ||= !!entry.identities?.estimated;
         edge.connections.push(entry);
         for (const verdict of entry.verdicts) {
             edge.outcomes.add(verdictOutcome(verdict));
             if (verdict.ingress.name) edge.ingressPolicyNames.add(verdict.ingress.name);
             if (verdict.egress.name) edge.egressPolicyNames.add(verdict.egress.name);
         }
-        edge.totalBytesForward += flow.stats.octetTotalCount;
-        edge.totalBytesReverse += flow.reverseStats.octetTotalCount;
-        edge.bitRate += entryBitRate(entry);
-        let protoSet = edge.protoPorts.get(flow.transport.protocolNumber);
-        if (!protoSet) { protoSet = new Set(); edge.protoPorts.set(flow.transport.protocolNumber, protoSet); }
-        if (flow.transport.destinationPort) protoSet.add(flow.transport.destinationPort);
+        edge.totalBytesForward += forward;
+        edge.totalBytesReverse += reverse;
+        addDestinationPort(edge.protoPorts, flow.transport);
         edge.flowTypes.add(flowType);
     }
     for (const node of nodeMap.values()) {
         node.serviceOnly = node.kind === 'workload' && !workloadIds.has(node.id);
         if (node.addresses) node.detail = addressesLabel(node.addresses);
-        if (node.internal) node.detail = `${node.internal.connections} internal · ${node.internal.denied} denied`;
+        if (node.internal) {
+            const { connections, denied, estimated } = node.internal;
+            node.detail = `${shownCount(connections, estimated)} internal · ${shownCount(denied, estimated)} denied`;
+        }
     }
     return { nodes: Array.from(nodeMap.values()), edges: Array.from(edgeMap.values()), edgeMap, nodeMap };
 }
@@ -577,7 +587,7 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
 function formatBitRate(bps: number): string {
     if (bps === 0) return '0 bps';
     const units = ['bps', 'Kbps', 'Mbps', 'Gbps'];
-    const i = Math.min(Math.floor(Math.log(bps) / Math.log(1000)), units.length - 1);
+    const i = Math.max(0, Math.min(Math.floor(Math.log(bps) / Math.log(1000)), units.length - 1));
     return `${(bps / Math.pow(1000, i)).toFixed(i > 0 ? 1 : 0)} ${units[i]}`;
 }
 
@@ -592,6 +602,15 @@ function nodeLabel(graph: GraphData, id: string): string {
 
 function edgeDestPorts(edge: WorkloadEdge): string {
     return formatProtoPorts(edge.protoPorts);
+}
+
+function addDestinationPort(protoPorts: Map<number, Set<number>>, { protocolNumber, destinationPort }: Flow['transport']) {
+    let ports = protoPorts.get(protocolNumber);
+    if (!ports) {
+        ports = new Set();
+        protoPorts.set(protocolNumber, ports);
+    }
+    if (destinationPort) ports.add(destinationPort);
 }
 
 function formatProtoPorts(protoPorts: ReadonlyMap<number, ReadonlySet<number>>): string {
@@ -722,11 +741,36 @@ function nodeHighlightLabel(node: D3Node): string {
 }
 
 function namespaceTrafficTooltip(internal: NonNullable<WorkloadNode['internal']>): string {
-    return `${countOf(internal.connections, 'internal connection')}, ${internal.denied} denied, ${formatBytes(internal.bytes)}.`;
+    const { connections, denied, estimated, bytes } = internal;
+    return `${countOf(connections, 'internal connection', estimated)}, ${shownCount(denied, estimated)} denied, ${formatBytes(bytes)}.`
+        + (internal.historicalDenial && !denied ? ' Denied earlier.' : '')
+        + (estimated ? ' ' + ESTIMATE_NOTE : '');
 }
 
-function countOf(count: number, noun: string): string {
-    return `${count} ${noun}${count === 1 ? '' : 's'}`;
+const ESTIMATE_NOTE = '~ indicates an estimated connection count (about 13% standard error per group).';
+
+function shownCount(count: number, estimated = false): string {
+    if (!estimated || !count) return count.toLocaleString('en-US');
+    return count >= 1000 ? `~${(count / 1000).toFixed(1)}k` : `~${count}`;
+}
+
+function countOf(count: number, noun: string, estimated = false): string {
+    return `${shownCount(count, estimated)} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+function forwardBytes(entry: FlowEntry): number {
+    return entry.flow.stats.octetTotalCount;
+}
+
+function reverseBytes(entry: FlowEntry): number {
+    return entry.flow.reverseStats.octetTotalCount;
+}
+
+function connectionSummary(entries: FlowEntry[]) {
+    const count = entries.reduce((total, entry) => total + (entry.identities?.connections ?? 0), 0);
+    const estimated = entries.some(entry => entry.identities?.estimated);
+    const summary = `${countOf(entries.length, 'group')} · ${countOf(count, 'connection', estimated)}`;
+    return html`<span title=${estimated ? ESTIMATE_NOTE : nothing}>${summary}</span>`;
 }
 
 /**
@@ -738,30 +782,32 @@ function countOf(count: number, noun: string): string {
  */
 function nodeTraffic(graph: GraphData, id: string) {
     const traffic = {
-        incoming: 0, outgoing: 0, denied: 0, sent: 0, received: 0,
+        incoming: 0, outgoing: 0, denied: 0, sent: 0, received: 0, estimated: false,
+        hasEdges: false, incomingEstimated: false, outgoingEstimated: false,
         sources: new Set<string>(), destinations: new Set<string>(),
         incomingPorts: new Map<number, Set<number>>(),
     };
     for (const edge of graph.edges) {
+        if (edge.source !== id && edge.target !== id) continue;
+        traffic.estimated ||= edge.estimated;
+        traffic.hasEdges = true;
+        if (edge.source === id) traffic.outgoingEstimated ||= edge.estimated;
+        else traffic.incomingEstimated ||= edge.estimated;
         if (edge.source === id) {
             traffic.outgoing += edge.connectionCount;
-            traffic.destinations.add(edge.target);
+            if (edge.connectionCount) traffic.destinations.add(edge.target);
             traffic.sent += edge.totalBytesForward;
             traffic.received += edge.totalBytesReverse;
-        } else if (edge.target === id) {
+        } else {
             traffic.incoming += edge.connectionCount;
-            traffic.sources.add(edge.source);
+            if (edge.connectionCount) traffic.sources.add(edge.source);
             traffic.received += edge.totalBytesForward;
             traffic.sent += edge.totalBytesReverse;
-            for (const [protocol, ports] of edge.protoPorts) {
-                const merged = traffic.incomingPorts.get(protocol) ?? new Set();
-                for (const port of ports) merged.add(port);
-                traffic.incomingPorts.set(protocol, merged);
+            for (const entry of edge.connections) {
+                if (entry.identities?.connections) addDestinationPort(traffic.incomingPorts, entry.flow.transport);
             }
-        } else {
-            continue;
         }
-        traffic.denied += edge.connections.filter(isDenied).length;
+        traffic.denied += edge.denied;
     }
     return traffic;
 }
@@ -889,7 +935,7 @@ function syncNamespaceCounts(svg: SVGSVGElement, graph: GraphData) {
         d.detail = node.detail;
         d.internal = node.internal;
         const g = d3.select(this).select('g.node-body');
-        const hasInternalDenials = (d.internal?.denied ?? 0) > 0;
+        const hasInternalDenials = (d.internal?.denied ?? 0) > 0 || d.internal?.historicalDenial;
         g.select('rect').style('stroke', hasInternalDenials ? EDGE_COLOR_VAR.drop : MAP_COLOR_VAR.nsHullStroke);
         // Counters can grow without a layout change. Long rows use the whole second line.
         const { hw } = nodeHalfSize(d);
@@ -1091,8 +1137,8 @@ function sortValue(entry: FlowEntry, field: SortField): string | number {
         case 'destinationService': return destinationServiceView(flow.k8s.destinationServiceDisclosure, flow.k8s.destinationServicePortName).text;
         case 'protocol': return flow.transport.protocolNumber;
         case 'destPort': return flow.transport.destinationPort;
-        case 'bytesFwd': return flow.stats.octetTotalCount;
-        case 'bytesRev': return flow.reverseStats.octetTotalCount;
+        case 'bytesFwd': return forwardBytes(entry);
+        case 'bytesRev': return reverseBytes(entry);
         case 'ingressPolicy': return ingressPolicyInfo(flow) || '-';
         case 'egressPolicy': return egressPolicyInfo(flow) || '-';
         case 'flowType': return flow.k8s.flowType;
@@ -1176,8 +1222,8 @@ const BASE_COLUMNS: (FlowTableColumn & { field?: SortField })[] = [
     { key: 'destinationService', field: 'destinationService', label: 'Dest Service', render: e => renderRedactable(destinationServiceView(e.flow.k8s.destinationServiceDisclosure, e.flow.k8s.destinationServicePortName)) },
     { key: 'protocol', field: 'protocol', label: 'Protocol', render: e => getProtocolName(e.flow.transport.protocolNumber) },
     { key: 'destPort', field: 'destPort', label: 'Dest Port', render: e => String(e.flow.transport.destinationPort) },
-    { key: 'bytesFwd', field: 'bytesFwd', label: 'Bytes (Fwd)', render: e => formatBytes(e.flow.stats.octetTotalCount) },
-    { key: 'bytesRev', field: 'bytesRev', label: 'Bytes (Rev)', render: e => formatBytes(e.flow.reverseStats.octetTotalCount) },
+    { key: 'bytesFwd', field: 'bytesFwd', label: 'Bytes (Fwd)', render: e => formatBytes(forwardBytes(e)) },
+    { key: 'bytesRev', field: 'bytesRev', label: 'Bytes (Rev)', render: e => formatBytes(reverseBytes(e)) },
     { key: 'ingressPolicy', field: 'ingressPolicy', label: 'Ingress Policy', render: e => ingressPolicyInfo(e.flow) || '-' },
     { key: 'egressPolicy', field: 'egressPolicy', label: 'Egress Policy', render: e => egressPolicyInfo(e.flow) || '-' },
     { key: 'flowType', field: 'flowType', label: 'Flow Type', render: e => flowTypeLabel[e.flow.k8s.flowType as FlowType] ?? 'Unknown' },
@@ -1189,7 +1235,7 @@ function renderPager(start: number, pageSize: number, count: number, move: (step
     return html`
         <div class="connection-pages">
             <button type="button" ?disabled=${start === 0} @click=${() => move(-1)}>Previous</button>
-            <span>${start + 1}–${end} of ${count}</span>
+            <span>${start + 1}–${end} of ${count} groups</span>
             <button type="button" ?disabled=${end === count} @click=${() => move(1)}>Next</button>
         </div>`;
 }
@@ -1465,11 +1511,11 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     // or a different scope), so coming back to a refused scope asks again: the refusal is
     // reported again if it still stands, and a grant added since is picked up without a reload.
     private _forbiddenFilterKey: string | null = null;
+    // The source reports cumulative drops. Clear starts a new observation
+    // period on the same stream, so retain the count at the last Clear.
+    private _droppedBaseline = 0;
     @state() private _droppedCount = 0;
     @state() private _evictionWarning = false;
-    // How the source of the flows shown reports traffic, which tells what an incomplete finite
-    // query does to their totals.
-    @state() private _counters: FlowCounters = 'totals';
 
     // The applied peer filters, without a scope. The scope lives in _observedNs/_clusterWide and
     // is folded in by _composeFilter, which is the only thing that can build a FlowStreamFilter -
@@ -1630,6 +1676,28 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     // The key of the request the open stream was built from, or '' when there is none. Compared
     // against itself to decide whether a change actually needs a reconnect.
     private _filterKey = '';
+    private _connectedAt = Date.now();
+    private _pausedAt = 0;
+    private _lastRateCheck = 0;
+    private _windowMs?: number;
+
+    private get _since() {
+        return new Date(this._connectedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+
+    private get _showRate() {
+        return this._following && (this._connected || this._paused);
+    }
+
+    private get _rateLabel() {
+        return this._windowMs ? `Throughput (${this._windowMs / 1000}s)` : 'Throughput';
+    }
+
+    private get _rateTime() {
+        return this._paused ? this._pausedAt : Date.now();
+    }
+
+    private _expiryTimer?: ReturnType<typeof setInterval>;
     private _ro: ResizeObserver | null = null;
     private _roHost: HTMLElement | null = null;
     @state() private _graphRef = buildGraph([]);
@@ -1650,6 +1718,18 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     override connectedCallback() {
         super.connectedCallback();
         window.addEventListener('pointerdown', this._handleDocClick);
+    }
+
+    private _startExpiryTimer(windowMs: number) {
+        clearInterval(this._expiryTimer);
+        this._expiryTimer = setInterval(() => {
+            if (!this._following || !this._connected || this._paused) return;
+            const now = Date.now();
+            if (this._entries.some(e => e.expiresAt !== undefined && e.expiresAt > this._lastRateCheck && e.expiresAt <= now)) {
+                this._entries = this._store.getAll();
+            }
+            this._lastRateCheck = now;
+        }, Math.min(5000, windowMs / 2));
     }
 
     protected override onSessionReady() {
@@ -1732,6 +1812,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._ro?.disconnect();
         this._ro = null;
         this._roHost = null;
+        clearInterval(this._expiryTimer);
         window.removeEventListener('pointerdown', this._handleDocClick);
     }
 
@@ -1833,7 +1914,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             this._buildServiceMap(false, this._pendingResetPositions, changed.get('_graphRef') as GraphData | undefined);
             this._pendingResetPositions = undefined;
         }
-        if (changed.has('_graphRef') && this._hoveredEdgeKey) {
+        if (this._hoveredEdgeKey && (changed.has('_graphRef') || changed.has('_connected') || changed.has('_paused'))) {
             const hovered = this._graphRef.edgeMap.get(this._hoveredEdgeKey);
             if (hovered) this._showEdgeTooltip(hovered);
             else this._hideTooltip();
@@ -1865,9 +1946,14 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._client?.stop();
         this._queryState = this._following ? 'idle' : 'loading';
         this._client = new FlowStreamClient(this._filter, {
-            onFlows: (flows, counters) => {
-                this._counters = counters;
-                this._store.upsertBatch(flows, !this._following, counters);
+            onFlows: (flows, settings, receivedAt) => {
+                const windowMs = settings?.rateWindowMs ?? RATE_WINDOW_MS;
+                if (this._following && (!this._expiryTimer || windowMs !== this._windowMs)) {
+                    this._windowMs = windowMs;
+                    // A terminal error can flush the final batch after onDisconnected.
+                    if (this._connected) this._startExpiryTimer(windowMs);
+                }
+                this._store.upsertBatch(flows, !this._following, settings, receivedAt);
                 this._seenNames.recordBatch(flows);
                 if (!this._following) this._snapshotCount += flows.length;
                 this._entries = this._store.getAll();
@@ -1882,15 +1968,24 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 this._truncated = result.truncated;
                 this._queryState = 'complete';
             },
-            onDropped: count => { this._droppedCount = count; },
+            onDropped: count => { this._droppedCount = count - this._droppedBaseline; },
             onConnected: () => {
+                this._connectedAt = Date.now();
+                this._lastRateCheck = this._connectedAt;
+                this._droppedBaseline = 0;
+                this._droppedCount = 0;
                 this._connected = true; this._reconnecting = false; this._error = null;
                 // A live stream that connects again may be sent records it already received.
                 if (this._following && this._store.restartSums()) this._entries = this._store.getAll();
             },
             // onReconnectScheduled follows onDisconnected for a retryable failure, so it sets the
             // flag back; a terminal failure and stop() fire onDisconnected alone, which clears it.
-            onDisconnected: () => { this._connected = false; this._reconnecting = false; },
+            onDisconnected: () => {
+                clearInterval(this._expiryTimer);
+                this._expiryTimer = undefined;
+                this._connected = false;
+                this._reconnecting = false;
+            },
             onReconnectScheduled: () => { this._reconnecting = true; },
             onAuthError: () => {
                 // A 401 means the session is over; there is no refresh left to attempt. The
@@ -1945,6 +2040,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._client?.stop();
         this._client = null;
         this._clearFlows();
+        this._windowMs = undefined;
         // The names the filter menus offer survive a new filter or a new mode, but are those of
         // one scope: another scope starts with none, even if its stream is refused or never opens.
         // No scope at all leaves them alone, though the menus do not offer them then: it mostly
@@ -2012,11 +2108,15 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
 
     private _onPauseToggle() {
         this._paused = !this._paused;
-        if (this._paused) this._stopStream();
-        else this._startStream();
+        if (this._paused) {
+            this._pausedAt = Date.now();
+            this._stopStream();
+            this._entries = this._store.getAll();
+        } else this._startStream();
     }
 
     private _clearFlows() {
+        this._client?.discardPendingFlows();
         this._resetMapChoices();
         // The list can receive the next batch before the map is mounted again. Discard the
         // old layout here so matching IDs in the new data cannot inherit a drag or a pin.
@@ -2038,7 +2138,8 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._entries = [];
         this._flowPage = 0;
         this._evictionWarning = false;
-        this._counters = 'totals';
+        this._connectedAt = Date.now();
+        this._droppedBaseline += this._droppedCount;
         this._droppedCount = 0;
     }
 
@@ -2903,6 +3004,18 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._tooltipEl.style.top = `${event.clientY + 12}px`;
     }
 
+    // A tooltip can open between timer ticks. Apply the deadline at render time.
+    private _entryRate(entry: FlowEntry) {
+        if (entry.samples.length < 2) return '—';
+        return formatBitRate(entryBitRate(entry, this._rateTime));
+    }
+
+    private _edgeRate(edge: WorkloadEdge) {
+        if (!edge.connections.some(entry => entry.samples.length >= 2)) return '—';
+        const now = this._rateTime;
+        return formatBitRate(edge.connections.reduce((sum, entry) => sum + entryBitRate(entry, now), 0));
+    }
+
     private _showEdgeTooltip(edge: WorkloadEdge) {
         const tip = this._tooltipEl;
         if (!tip) return;
@@ -2917,9 +3030,12 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         header.style.marginBottom = '4px';
         tip.append(header);
         tip.append(div(edgeDestPorts(edge) || '-'));
-        tip.append(div(`${edge.connections.length} connection${edge.connections.length !== 1 ? 's' : ''}`));
+        tip.append(div(countOf(edge.connectionCount, 'connection', edge.estimated)));
         tip.append(div(`↑ ${formatBytes(edge.totalBytesForward)}   ↓ ${formatBytes(edge.totalBytesReverse)}`));
-        if (this._following && edge.bitRate > 0) tip.append(div(`Throughput: ${formatBitRate(edge.bitRate)}`));
+        if (this._showRate) tip.append(div(`${this._rateLabel}: ${this._edgeRate(edge)}`));
+        if (edge.denied) tip.append(div(`${shownCount(edge.denied, edge.estimated)} denied`));
+        else if (edge.connections.some(isDenied)) tip.append(div('Denied earlier'));
+        if (edge.estimated) tip.append(div(ESTIMATE_NOTE));
         tip.append(div(CONNECTION_OUTCOMES.filter(o => edge.outcomes.has(o)).join(' · ')));
         tip.append(tooltipHint(EDGE_TOOLTIP_HINT));
         tip.style.opacity = '1';
@@ -3146,12 +3262,13 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                         <span class="status-dot" style="background-color:${statusColor}"></span>
                         ${statusText}
                     </span>
-                    <span>${this._entries.length} connections</span>
+                    ${connectionSummary(this._entries)}
+                    <span class="text-muted">${this._following ? `Records received since ${this._since}` : 'Query results'}</span>
                     ${!this._following ? html`<span>${this._snapshotCount} snapshots received</span>` : nothing}
-                    ${this._droppedCount > 0 ? html`<span class="warn">${this._droppedCount} flow records dropped by the source</span>` : nothing}
-                    ${this._evictionWarning && this._following ? html`<span class="warn">Store limit reached, oldest entries evicted${this._counters === 'deltas' ? '; those that come back show partial totals' : ''}</span>` : nothing}
-                    ${!this._following && this._truncated ? html`<span class="warn">Result truncated at ${this._resultLimit} records, so some connections may be missing or show ${this._counters === 'deltas' ? 'partial' : 'older'} totals. ${NARROW_QUERY_HINT}</span>` : nothing}
-                    ${!this._following && this._evictionWarning ? html`<span class="warn">Store limit reached, so the oldest connections are missing${this._counters === 'deltas' ? ' or show partial totals' : ''}. ${NARROW_QUERY_HINT}</span>` : nothing}
+                    ${this._droppedCount > 0 ? html`<span class="warn">${countOf(this._droppedCount, 'flow record')} dropped by the source. Bytes and counts may be partial.</span>` : nothing}
+                    ${this._evictionWarning && this._following ? html`<span class="warn">Store limit reached, oldest entries evicted. Bytes and counts may be partial.</span>` : nothing}
+                    ${!this._following && this._truncated ? html`<span class="warn">Result truncated at ${this._resultLimit} records. Counts may be partial and some connections may show partial totals. ${NARROW_QUERY_HINT}</span>` : nothing}
+                    ${!this._following && this._evictionWarning ? html`<span class="warn">Store limit reached, so counts may be partial and the oldest connections are missing or show partial totals. ${NARROW_QUERY_HINT}</span>` : nothing}
                 </div>
             </div>
         `;
@@ -3168,9 +3285,20 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         // Plugin-inserted columns (via registerFlowTableColumnsProcessor) have no `field`, so
         // they render but aren't sortable — see BASE_COLUMNS' comment. Each processor is
         // isolated: a throwing plugin drops its own contribution instead of breaking the page.
-        const baseColumns = this._following ? BASE_COLUMNS : BASE_COLUMNS.map(col => col.key === 'lastSeen'
+        const baseColumns: FlowTableColumn[] = this._following ? [...BASE_COLUMNS] : BASE_COLUMNS.map(col => col.key === 'lastSeen'
             ? { ...col, render: (entry: FlowEntry) => new Date(entry.flow.endTs).toLocaleString() }
             : col);
+        const metrics: FlowTableColumn[] = [
+            { key: 'connections', label: 'Connections', render: ({ identities }) => identities?.estimated
+                ? html`<span title=${ESTIMATE_NOTE}>${shownCount(identities.connections, true)}</span>`
+                : shownCount(identities?.connections ?? 0) },
+            { key: 'packetsFwd', label: 'Packets (Fwd)', render: e => String(e.flow.stats.packetTotalCount) },
+            { key: 'packetsRev', label: 'Packets (Rev)', render: e => String(e.flow.reverseStats.packetTotalCount) },
+        ];
+        if (this._showRate) metrics.push({
+            key: 'throughput', label: this._rateLabel, render: e => this._entryRate(e),
+        });
+        baseColumns.splice(baseColumns.findIndex(col => col.key === 'bytesRev') + 1, 0, ...metrics);
         const columns: (FlowTableColumn & { field?: SortField })[] =
             this.flowTableColumnsProcessors.reduce((cols, fn) => {
                 try {
@@ -3179,13 +3307,13 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                     console.error('plugin flow table columns processor threw, skipping it', e);
                     return cols;
                 }
-            }, baseColumns as FlowTableColumn[]);
+            }, baseColumns);
         return html`
             <div style="display:flex;flex-direction:column;gap:1rem;max-width:100%">
                 <div class="flow-list-header">
                     <input class="flow-filter-input" type="text" placeholder="Filter flows…" .value=${this._textFilter}
                         @input=${(e: Event) => { this._textFilter = (e.target as HTMLInputElement).value; this._flowPage = 0; }} />
-                    <span class="text-muted">${sorted.length} connections</span>
+                    <span class="text-muted">${countOf(sorted.length, 'group')}</span>
                 </div>
                 <div class="flow-list-scroll">
                     <table class="data-table" part="table" style="min-width:1200px">
@@ -3453,18 +3581,19 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 about = html`<div>Endpoints in the cluster that you are not authorized to identify.</div>`;
                 break;
         }
-        const { incoming, outgoing, sources, destinations, denied, sent, received, incomingPorts } = nodeTraffic(this._graphRef, node.id);
+        const { incoming, outgoing, sources, destinations, denied, sent, received, incomingPorts, estimated, incomingEstimated, outgoingEstimated, hasEdges } = nodeTraffic(this._graphRef, node.id);
         const ports = formatProtoPorts(incomingPorts);
         const total = incoming + outgoing;
         return html`
             ${about}
             <div class="node-card-section">All traffic with other nodes</div>
-            ${total === 0 ? html`<div>None.</div>` : html`
-                ${incoming ? row('Incoming', `${countOf(incoming, 'connection')} from ${countOf(sources.size, 'peer')}`) : nothing}
-                ${outgoing ? row('Outgoing', `${countOf(outgoing, 'connection')} to ${countOf(destinations.size, 'peer')}`) : nothing}
-                ${row('Denied', `${denied} of ${countOf(total, 'connection')}`)}
-                ${row('Bytes', `${formatBytes(sent)} sent · ${formatBytes(received)} received`)}
-                ${ports && node.kind !== 'namespace' ? row('Incoming ports', ports) : nothing}`}`;
+            ${total === 0 ? html`<div>${hasEdges ? `No records since ${this._since}` : 'None.'}</div>` : html`
+                ${incoming ? row('Incoming', `${countOf(incoming, 'connection', incomingEstimated)} from ${countOf(sources.size, 'peer')}`) : nothing}
+                ${outgoing ? row('Outgoing', `${countOf(outgoing, 'connection', outgoingEstimated)} to ${countOf(destinations.size, 'peer')}`) : nothing}
+                ${row('Denied', `${shownCount(denied, estimated)} of ${countOf(total, 'connection', estimated)}`)}
+                ${row('Bytes', `${formatBytes(sent)} sent · ${formatBytes(received)} received`)}`}
+            ${ports && node.kind !== 'namespace' ? row('Incoming ports', ports) : nothing}
+            ${estimated ? html`<div>${ESTIMATE_NOTE}</div>` : nothing}`;
     }
 
     private _renderNodeCard() {
@@ -3510,9 +3639,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         return nodes.length ? html`<div class="edge-extra">${nodes}</div>` : nothing;
     }
 
-    /** A row covers every connection from its source to its destination port. Bytes and
-     * endpoints come from the latest record, and the verdicts from every record. */
-    private _renderConnection({ flow, verdicts }: FlowEntry) {
+    /** One destination-port group with its observed policy history. */
+    private _renderConnection(entry: FlowEntry) {
+        const { flow, verdicts, identities } = entry;
         const outcomes = verdicts.map(verdictOutcome);
         const { protocolNumber, destinationPort } = flow.transport;
         return html`
@@ -3520,7 +3649,12 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 <strong>${getProtocolName(protocolNumber)}${destinationPort ? `/${destinationPort}` : ''}</strong>
                 <div>Source: ${renderRedactable(flowSource(flow))}</div>
                 <div>Destination: ${renderRedactable(flowDestination(flow))}</div>
-                <div>${formatBytes(flow.stats.octetTotalCount)} forward · ${formatBytes(flow.reverseStats.octetTotalCount)} reverse</div>
+                <div title=${identities?.estimated ? ESTIMATE_NOTE : nothing}>${countOf(identities?.connections ?? 0, 'connection', identities?.estimated)}
+                    · ${shownCount(identities?.denied ?? 0, identities?.estimated)} denied
+                    ${isDenied(entry) && !identities?.denied ? '(denied earlier)' : nothing}</div>
+                <div>${formatBytes(forwardBytes(entry))} forward · ${formatBytes(reverseBytes(entry))} reverse</div>
+                <div>${flow.stats.packetTotalCount} packets forward · ${flow.reverseStats.packetTotalCount} packets reverse</div>
+                ${this._showRate ? html`<div>${this._rateLabel}: ${this._entryRate(entry)}</div>` : nothing}
                 <ul class="connection-verdicts" aria-label="Policy verdicts">
                     ${verdicts.map(({ ingress, egress }, i) => {
                         const ingressInfo = formatPolicyInfo(ingress.name, ingress.action, flow.k8s.destinationDisclosure, ingress.type);
@@ -3571,12 +3705,13 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                     @click=${this._closeEdgeDetails}>✕</button>
                 <h3 class="edge-details-title">${nodeLabel(this._graphRef, edge.source)} → ${nodeLabel(this._graphRef, edge.target)}</h3>
                 <div class="edge-details-rows">
-                    <div><strong>${count} connection${count === 1 ? '' : 's'}</strong> · ${Array.from(edge.flowTypes, ft => flowTypeLabel[ft] ?? 'Unknown').join(', ')}</div>
+                    <div><strong>${countOf(edge.connectionCount, 'connection', edge.estimated)}</strong> · ${Array.from(edge.flowTypes, ft => flowTypeLabel[ft] ?? 'Unknown').join(', ')}</div>
                     <div>${formatBytes(edge.totalBytesForward)} forward · ${formatBytes(edge.totalBytesReverse)} reverse</div>
-                    ${this._following && edge.bitRate > 0 ? html`<div><strong>Bit Rate:</strong> ${formatBitRate(edge.bitRate)}</div>` : nothing}
+                    ${edge.estimated ? html`<div>${ESTIMATE_NOTE}</div>` : nothing}
+                    ${this._showRate ? html`<div><strong>${this._rateLabel}:</strong> ${this._edgeRate(edge)}</div>` : nothing}
                 </div>
                 ${renderPager(start, CONNECTIONS_PER_PAGE, count, step => { this._connectionPage += step; })}
-                <ul class="edge-connections" aria-label="Connections">
+                <ul class="edge-connections" aria-label="Groups">
                     ${edge.connections.slice(start, start + CONNECTIONS_PER_PAGE).map(entry => this._renderConnection(entry))}
                 </ul>
                 ${this._renderEdgeExtra(edge)}

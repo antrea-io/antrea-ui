@@ -399,8 +399,8 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
- * Connection key for deduplication: 5-tuple with source port masked off.
- * Two flow records with the same key represent the same logical connection.
+ * connectionKey groups records by the 5-tuple with the source port masked.
+ * Multiple distinct connections can share a key.
  */
 export function connectionKey(flow: Flow): string {
     const srcIP = flow.ip.source;

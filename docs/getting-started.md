@@ -61,16 +61,20 @@ only the client connections.
 
 `flowSources` is the complete configuration. Each entry needs a unique `name`,
 an `address` and `capabilities`: `watch` (live streams), `list` (finite queries),
-or both. `counters` says how the source reports traffic: `totals` (the
-default), when each record carries the connection's cumulative counters as the
-Flow Aggregator's do, or `deltas`, when records carry only the traffic since
-the previous report. The UI sums the deltas, so the bytes it shows for a
-`deltas` source are the traffic within a finite query's window, or since a
-live stream last connected, across every connection that shares a row. A
-connection evicted when the UI's store is full and seen again shows only the
-traffic since; see the
+or both. Every source must report byte and packet deltas since the previous
+report for each connection. The UI sums these deltas across all connections
+in a row. A finite query filters records by end time, so a delta can include
+traffic from before the query's start time. Live sums restart on each
+connection to the stream and include buffered records replayed by the source.
+If the store evicts a row, its sums start over the next time a record arrives
+for it. See the
 [flow source contract](../pkg/flowpb/README.md#flow-source-contract).
-`counters` is the only field with a default; for example:
+
+For live streams, `exportInterval` (default `60s`) describes the expected
+export cadence. Set `rateWindow` (default `120s`) above both `exportInterval`
+and the sum of the Flow Aggregator's `activeFlowRecordTimeout` and the
+Agent's `activeFlowExportTimeout`. Both settings must be positive. The Helm
+shorthand accepts them under `flowAggregator` too.
 
 ```yaml
 flowAggregator:
