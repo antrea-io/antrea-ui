@@ -1428,6 +1428,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     // writes them, so that they cannot both be set.
     @state() private _observedNs = '';
     @state() private _clusterWide = false;
+    @state() private _offerAll = false;
     // Why the scope is not what the user asked for: the URL carries an invalid one, or a name
     // they typed is not a valid Namespace name. Reported on the page.
     @state() private _scopeError: string | null = null;
@@ -1657,6 +1658,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     private _onScopeState(state: NamespaceScopeState) {
         this._flowAccess = state.access;
         this._flowAccessLoaded = state.access !== null;
+        this._offerAll = state.offerAll;
         this._scopeError = state.error;
         this._scopeNote = state.note;
         this._setScope(scopeToValue(state.scope));
@@ -3038,7 +3040,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 label="Show flows of" inputId="observed-ns"
                 .access=${this._flowAccess}
                 .scope=${this._clusterWide ? SCOPE_ALL : this._observedNs}
-                .offerAll=${this._scopeHandle?.state().offerAll ?? true}
+                .offerAll=${this._offerAll}
                 .note=${this._scopeNote?.text ?? ''}
                 @antrea-scope-select=${(e: CustomEvent<ScopeSelectDetail>) => this._onScopeChange(e.detail.value, e.detail.typed)}>
             </antrea-namespace-picker>

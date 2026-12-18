@@ -187,7 +187,7 @@ interface FlowAccessFixture {
     clusterWide: 'allowed' | 'unknown' | 'denied'
     /** The caller may list namespaces, so the summary names none ("*") and the page lists them
      * itself: `names` are what that returns, or it fails. */
-    lister?: { names: string[], cut?: boolean } | 'fails'
+    lister?: { names: string[], cut?: boolean, pending?: Promise<void> } | 'fails'
     /** Namespaces that exist besides the ones the lister names, for a fresh check of one the
      * list did not hold. */
     alsoExist?: string[]
@@ -250,6 +250,7 @@ async function mount(
         }
         if (typeof url === 'string' && url.includes('/api/v1/k8s/api/v1/namespaces')) {
             const lister = (opts.flowAccess ?? flowAccessFixture)().lister;
+            if (lister && lister !== 'fails' && lister.pending) await lister.pending;
             return !lister || lister === 'fails'
                 ? jsonResponse({ message: 'boom' }, 500)
                 : jsonResponse({
@@ -1009,37 +1010,64 @@ describe('AntreaFlowVisibilityPage — the scope in the URL', () => {
         expect(scopeValue(el)).toBe('ns-a');
     });
 
-    // The list is still loading when the user picks a scope, which All Namespaces allows since
-    // nothing says yet that the user lacks it. The answer that arrives afterwards settles the
-    // default's business only, and must read the page's own URL: the router has not delivered the
-    // pick to `locationSearch` yet.
-    test('a scope picked while the access summary loads is kept when it arrives', async () => {
+    test('a denied verdict hides All Namespaces while the list loads, without choosing a default', async () => {
         const fetchMock = vi.fn(async () => sseResponse([]));
         let release!: () => void;
-        const gate = new Promise<void>(r => { release = r; });
-        resetAccessSummary();
-        window.history.replaceState(null, '', '/?namespace=ns-a');
-        vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-            if (typeof url === 'string' && url.includes('/api/v1/access-summary')) {
-                await gate;
-                return accessSummaryResponse(flowAccessFixture({ namespaces: ['ns-a', 'ns-b'], clusterWide: 'denied' }));
-            }
-            return fetchMock(url as never, init as never);
-        }));
-        el = document.createElement('antrea-flow-visibility-page') as AntreaFlowVisibilityPage;
-        el.locationSearch = '?namespace=ns-a';
-        document.body.appendChild(el);
-        await el.updateComplete;
-        await vi.advanceTimersByTimeAsync(0);
-
-        await chooseScope(el, '__cluster_wide__');
-        await vi.advanceTimersByTimeAsync(0);
-        expect(scopeValue(el)).toBe('__cluster_wide__');
+        const pending = new Promise<void>(r => { release = r; });
+        const page = await mount(fetchMock, {
+            search: '/',
+            flowAccess: () => flowAccessFixture({ clusterWide: 'denied', lister: { names: ['ns-a'], pending } }),
+        });
+        expect(await scopeMenu(page)).toEqual([]);
+        expect(page.shadowRoot!.querySelector('#observed-ns-list')!.textContent).toContain('Loading namespaces…');
+        expect(page.shadowRoot!.textContent).not.toContain('Namespace not listed');
+        expect(streamCalls(fetchMock)).toHaveLength(0);
 
         release();
         await vi.advanceTimersByTimeAsync(0);
-        await el.updateComplete;
-        expect(scopeValue(el)).toBe('__cluster_wide__');
+        expect(scopeValue(page)).toBe('ns-a');
+        expect(streamParams(fetchMock).get('observedNamespace')).toBe('ns-a');
+        expect(window.location.search).toBe('');
+    });
+
+    test('the loading row follows the URL scope until the namespace list arrives', async () => {
+        const fetchMock = vi.fn(async () => sseResponse([]));
+        let release!: () => void;
+        const pending = new Promise<void>(r => { release = r; });
+        const page = await mount(fetchMock, {
+            search: '/?namespace=ns-a',
+            flowAccess: () => flowAccessFixture({ clusterWide: 'denied', lister: { names: ['ns-a', 'ns-b'], pending } }),
+        });
+        const menu = () => page.shadowRoot!.querySelector('#observed-ns-list')!;
+        expect((await scopeMenu(page)).map(o => o.value)).toEqual(['ns-a']);
+        expect(menu().lastElementChild!.textContent).toBe('Loading namespaces…');
+
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await scopeMenu(page)).map(o => o.value)).toEqual(['ns-a', 'ns-b']);
+        expect(menu().textContent).not.toContain('Loading namespaces…');
+    });
+
+    // The router has not delivered the pick to locationSearch yet. A late list must still
+    // honour the user's choice.
+    test('a scope picked while the namespace list loads is kept when it arrives', async () => {
+        const fetchMock = vi.fn(async () => sseResponse([]));
+        let release!: () => void;
+        const pending = new Promise<void>(r => { release = r; });
+        const page = await mount(fetchMock, {
+            search: '/?namespace=ns-a',
+            flowAccess: () => flowAccessFixture({ clusterWide: 'unknown', lister: { names: ['ns-a', 'ns-b'], pending } }),
+        });
+        page.locationSearch = '?namespace=ns-a';
+        await page.updateComplete;
+        await chooseScope(page, '__cluster_wide__');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(scopeValue(page)).toBe('__cluster_wide__');
+
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        await page.updateComplete;
+        expect(scopeValue(page)).toBe('__cluster_wide__');
         expect(window.location.search).toContain('namespace=_all');
         const calls = streamCalls(fetchMock);
         expect(new URL(calls[calls.length - 1][0] as string, 'http://example.test').searchParams.get('clusterWide')).toBe('true');
