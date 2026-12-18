@@ -1348,8 +1348,14 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             background: var(--antrea-color-map-tooltip-bg, rgba(20,32,40,0.95));
             border: 1px solid var(--antrea-color-map-tooltip-border, #555);
             border-radius: 4px; padding: 8px 10px; font-size: 11px;
-            color: var(--antrea-color-map-tooltip-text, #d0dae0); line-height: 1.5; max-width: 320px;
+            color: var(--antrea-color-map-tooltip-text, #d0dae0); line-height: 1.5;
+            box-sizing: border-box; width: max-content; overflow-wrap: anywhere;
+            display: flex; flex-direction: column; overflow: hidden;
             z-index: 100; transition: opacity 150ms ease; pointer-events: none;
+        }
+        /* Let the port list give way to counters and hints. The details card lists every port. */
+        .map-tooltip-ports {
+            display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
         }
         .map-tooltip-hint { margin-top: 4px; font-style: italic; color: var(--antrea-color-map-tooltip-muted, #adbbc4); }
         /* Consecutive hints read as one block: only the first is set off from the lines above. */
@@ -1718,6 +1724,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     override connectedCallback() {
         super.connectedCallback();
         window.addEventListener('pointerdown', this._handleDocClick);
+        window.addEventListener('resize', this._onTooltipResize);
     }
 
     private _startExpiryTimer(windowMs: number) {
@@ -1814,6 +1821,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._roHost = null;
         clearInterval(this._expiryTimer);
         window.removeEventListener('pointerdown', this._handleDocClick);
+        window.removeEventListener('resize', this._onTooltipResize);
     }
 
     override willUpdate(changed: Map<string, unknown>) {
@@ -2355,7 +2363,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             } else if (hovered.internal) {
                 const body = this._tooltipEl?.querySelector('.node-tooltip-body');
                 const text = namespaceTrafficTooltip(hovered.internal);
-                if (body && body.textContent !== text) body.textContent = text;
+                if (body && body.textContent !== text) {
+                    body.textContent = text;
+                    this._positionTooltip();
+                }
             }
         }
         const previousPinCount = this._pinnedNodes.size;
@@ -2592,10 +2603,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                     .attr('stroke-opacity', 1)
                     .attr('stroke-width', EDGE_STROKE_WIDTH + 0.5);
                 const edge = this._graphRef.edgeMap.get(d.edgeKey);
-                if (edge) {
-                    this._positionTooltip(event);
-                    this._showEdgeTooltip(edge);
-                }
+                if (edge) this._showEdgeTooltip(edge, event);
             })
             .on('mousemove', event => this._positionTooltip(event))
             .on('mouseleave', (event: MouseEvent, d) => {
@@ -2720,11 +2728,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 show(event);
                 this._refreshNodeTooltip = show;
             })
-            .on('mousemove', event => {
-                if (!this._tooltipEl) return;
-                this._tooltipEl.style.left = `${event.clientX + 12}px`;
-                this._tooltipEl.style.top = `${event.clientY + 12}px`;
-            })
+            .on('mousemove', event => this._positionTooltip(event))
             .on('mouseleave', () => this._hideTooltip());
         const foldedTitles: { text: SVGTextElement; width: number }[] = [];
         nodeBodies.each(function (this: SVGGElement, d: D3Node) {
@@ -2998,10 +3002,26 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         draw();
     }
 
-    private _positionTooltip(event: MouseEvent) {
-        if (!this._tooltipEl) return;
-        this._tooltipEl.style.left = `${event.clientX + 12}px`;
-        this._tooltipEl.style.top = `${event.clientY + 12}px`;
+    // Live updates can change the tooltip size without moving the pointer.
+    private _tooltipPointer?: { x: number; y: number };
+
+    private _onTooltipResize = () => this._positionTooltip();
+
+    private _positionTooltip(event?: MouseEvent) {
+        const tip = this._tooltipEl;
+        if (event) this._tooltipPointer = { x: event.clientX, y: event.clientY };
+        if (!tip || !this._tooltipPointer) return;
+        const { x, y } = this._tooltipPointer;
+        // Exclude classic scrollbars before measuring the wrapped content.
+        const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+        const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
+        tip.style.maxWidth = `${Math.min(320, viewportWidth)}px`;
+        tip.style.maxHeight = `${viewportHeight}px`;
+        const { width, height } = tip.getBoundingClientRect();
+        const offset = (point: number, size: number, limit: number) =>
+            point + 12 + size <= limit ? point + 12 : Math.max(0, Math.min(point - 12 - size, limit - size));
+        tip.style.left = `${offset(x, width, viewportWidth)}px`;
+        tip.style.top = `${offset(y, height, viewportHeight)}px`;
     }
 
     // A tooltip can open between timer ticks. Apply the deadline at render time.
@@ -3016,7 +3036,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         return formatBitRate(edge.connections.reduce((sum, entry) => sum + entryBitRate(entry, now), 0));
     }
 
-    private _showEdgeTooltip(edge: WorkloadEdge) {
+    private _showEdgeTooltip(edge: WorkloadEdge, event?: MouseEvent) {
         const tip = this._tooltipEl;
         if (!tip) return;
         const div = (text: string) => {
@@ -3029,7 +3049,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         header.style.fontWeight = '600';
         header.style.marginBottom = '4px';
         tip.append(header);
-        tip.append(div(edgeDestPorts(edge) || '-'));
+        const ports = div(edgeDestPorts(edge) || '-');
+        ports.className = 'map-tooltip-ports';
+        tip.append(ports);
         tip.append(div(countOf(edge.connectionCount, 'connection', edge.estimated)));
         tip.append(div(`↑ ${formatBytes(edge.totalBytesForward)}   ↓ ${formatBytes(edge.totalBytesReverse)}`));
         if (this._showRate) tip.append(div(`${this._rateLabel}: ${this._edgeRate(edge)}`));
@@ -3038,6 +3060,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         if (edge.estimated) tip.append(div(ESTIMATE_NOTE));
         tip.append(div(CONNECTION_OUTCOMES.filter(o => edge.outcomes.has(o)).join(' · ')));
         tip.append(tooltipHint(EDGE_TOOLTIP_HINT));
+        this._positionTooltip(event);
         tip.style.opacity = '1';
     }
 
@@ -3067,7 +3090,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         tip.append(header, text);
         tip.append(...hints.map(tooltipHint));
         this._hoveredEdgeKey = null;
-        if (event) this._positionTooltip(event);
+        this._positionTooltip(event);
         tip.style.opacity = '1';
     }
 
@@ -3077,6 +3100,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     private _hideTooltip() {
         this._hoveredEdgeKey = null;
         this._refreshNodeTooltip = undefined;
+        this._tooltipPointer = undefined;
         if (this._tooltipEl) this._tooltipEl.style.opacity = '0';
     }
 
