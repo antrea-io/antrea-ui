@@ -16,6 +16,8 @@
 
 import { Flow, NetworkPolicyRuleAction, NetworkPolicyType, connectionKey } from './flow-types.js';
 import type { FlowCounters } from './flow-stream.js';
+import { mapEndpoints } from './map-endpoint.js';
+import type { NodePolicy } from './node-card.js';
 
 const DEFAULT_MAX_ENTRIES = 10_000;
 
@@ -101,6 +103,79 @@ function withVerdict(verdicts: FlowVerdict[], flow: Flow): FlowVerdict[] {
     const verdict = flowVerdict(flow);
     const known = verdicts.some(v => samePolicy(v.ingress, verdict.ingress) && samePolicy(v.egress, verdict.egress));
     return known ? verdicts : [...verdicts, verdict];
+}
+
+// A connection key can outlive either Pod. Keep node metadata separate from edge verdicts,
+// which summarize the entire key and distinguish only policy name, type and action.
+interface ObservedPolicy {
+    order: number;
+    policy: NodePolicy;
+}
+
+// Entries for a connection share an append-only index. Each entry keeps its own count
+// so a graph still displaying an earlier entry cannot see policies added later.
+interface PolicyHistory {
+    byEndpoint: Map<string, Map<string, ObservedPolicy>>;
+    count: number;
+}
+const observations = new WeakMap<FlowEntry, PolicyHistory>();
+
+// The graph can merge a Service and a workload with the same namespace/name.
+// Keep their histories distinct when a connection switches between them.
+function policyNodeKeys(flow: Flow) {
+    const { egress, ingress, dstDesc } = mapEndpoints(flow);
+    return {
+        egress: `egress:${egress}`,
+        ingress: dstDesc.kind === 'workload' && dstDesc.viaService ? `service:${ingress}` : `ingress:${ingress}`,
+    };
+}
+
+function recordPolicies(entry: FlowEntry, existing: FlowEntry | undefined, flow: Flow) {
+    const previous = existing && observations.get(existing);
+    const { k8s } = flow;
+    if (!k8s.ingressNetworkPolicyName && !k8s.egressNetworkPolicyName) {
+        if (previous) observations.set(entry, previous);
+        return;
+    }
+    const history: PolicyHistory = previous ? { ...previous } : { byEndpoint: new Map(), count: 0 };
+    const keys = policyNodeKeys(flow);
+    const verdict = flowVerdict(flow);
+    const add = (policy: NodePolicy) => {
+        const nodeKey = keys[policy.direction];
+        let policies = history.byEndpoint.get(nodeKey);
+        if (!policies) {
+            policies = new Map();
+            history.byEndpoint.set(nodeKey, policies);
+        }
+        const key = JSON.stringify(policy);
+        if (!policies.has(key)) policies.set(key, { order: history.count++, policy });
+    };
+    if (verdict.ingress.name) add({
+        direction: 'ingress', ...verdict.ingress, namespace: k8s.ingressNetworkPolicyNamespace,
+        uid: k8s.ingressNetworkPolicyUid, ruleName: k8s.ingressNetworkPolicyRuleName,
+    });
+    if (verdict.egress.name) add({
+        direction: 'egress', ...verdict.egress, namespace: k8s.egressNetworkPolicyNamespace,
+        uid: k8s.egressNetworkPolicyUid, ruleName: k8s.egressNetworkPolicyRuleName,
+    });
+    observations.set(entry, history);
+}
+
+// Match each end independently so a peer change does not discard this node's history.
+export function entryNodePolicies(entry: FlowEntry): NodePolicy[] {
+    const history = observations.get(entry);
+    if (!history) return [];
+    const keys = policyNodeKeys(entry.flow);
+    const matches: ObservedPolicy[] = [];
+    for (const key of [keys.ingress, keys.egress]) {
+        const policies = history.byEndpoint.get(key);
+        if (!policies) continue;
+        for (const observation of policies.values()) {
+            if (observation.order >= history.count) break;
+            matches.push(observation);
+        }
+    }
+    return matches.sort((a, b) => a.order - b.order).map(({ policy }) => policy);
 }
 
 function addDeltas(sums: DeltaSums | undefined, flow: Flow): DeltaSums {
@@ -255,6 +330,7 @@ export class FlowStore {
             samples: nextSamples(existing ? existing.samples : [], shown),
             verdicts,
         };
+        recordPolicies(entry, existing, flow);
         this.entries.set(key, entry);
 
         while (this.entries.size > this.maxEntries) {
@@ -293,14 +369,16 @@ export class FlowStore {
             shown = withTotals(shown, sums);
         }
         const shownMs = endMs(shown);
-        this.entries.set(key, {
+        const entry: FlowEntry = {
             key,
             flow: shown,
             firstSeen: existing ? existing.firstSeen : Date.now(),
             lastSeen: Date.now(),
             samples: [],
             verdicts,
-        });
+        };
+        recordPolicies(entry, existing, flow);
+        this.entries.set(key, entry);
         if (!existing || shownMs !== endMs(existing.flow)) {
             this.push({ ms: shownMs, key });
         }
@@ -329,7 +407,10 @@ export class FlowStore {
             const entry = this.entries.get(key);
             if (entry) {
                 // Setting an existing key keeps its place in the least-recently-used order.
-                this.entries.set(key, { ...entry, flow: withTotals(entry.flow, NO_TRAFFIC), samples: [] });
+                const reset = { ...entry, flow: withTotals(entry.flow, NO_TRAFFIC), samples: [] };
+                const history = observations.get(entry);
+                if (history) observations.set(reset, history);
+                this.entries.set(key, reset);
                 changed = true;
             }
         }

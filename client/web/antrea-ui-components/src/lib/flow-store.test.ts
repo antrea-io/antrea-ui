@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { describe, expect, test } from 'vitest';
-import { FlowStore, entryBitRate } from './flow-store';
+import { FlowStore, entryBitRate, entryNodePolicies } from './flow-store';
 import {
     Flow,
     FlowType,
@@ -165,6 +165,60 @@ describe('FlowStore', () => {
         const [entry] = store.getAll();
         expect(entry.flow).toBe(newer);
         expect(entry.verdicts).toEqual([verdict(NetworkPolicyRuleAction.Allow), verdict(NetworkPolicyRuleAction.Reject)]);
+    });
+
+    test('node policies follow the displayed endpoints even when older records arrive last', () => {
+        const store = new FlowStore();
+        const newer = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Allow);
+        newer.endTs = '2026-03-25T00:05:00Z';
+        const older = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Allow);
+        older.k8s.destinationPodName = 'previous';
+        older.k8s.ingressNetworkPolicyRuleName = 'previous-rule';
+        older.k8s.egressNetworkPolicyRuleName = 'same-client';
+        store.upsertBatch([newer, older], true);
+        const [entry] = store.getAll();
+        expect(entry.verdicts).toEqual([verdict(NetworkPolicyRuleAction.Allow)]);
+        expect(entryNodePolicies(entry).map(p => p.ruleName)).toEqual(['', '', 'same-client']);
+    });
+
+    test.each([false, true])('a returning workload keeps its rules without changing earlier entries (finite=%s)', finite => {
+        const store = new FlowStore();
+        const record = (app: string, rule: string) => {
+            const flow = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Allow);
+            flow.k8s.sourcePodLabels = { app };
+            flow.k8s.egressNetworkPolicyRuleName = rule;
+            return flow;
+        };
+        store.upsert(record('client', 'first'), finite);
+        const [original] = store.getAll();
+        store.upsertBatch([record('other', 'first'), record('other', 'other-only')], finite);
+        const [other] = store.getAll();
+        const returning = record('client', 'second');
+        returning.k8s.ingressNetworkPolicyRuleName = 'new-ingress';
+        store.upsertBatch([returning, record('client', 'first')], finite);
+
+        expect(entryNodePolicies(original).map(p => p.ruleName)).toEqual(['', 'first']);
+        expect(entryNodePolicies(other).map(p => p.ruleName)).toEqual(['', 'first', 'other-only']);
+        expect(entryNodePolicies(store.getAll()[0]).map(p => p.ruleName)).toEqual(['', 'first', 'new-ingress', 'second']);
+    });
+
+    test('a Service and a same-named workload keep separate ingress policy histories', () => {
+        const store = new FlowStore();
+        const direct = withPolicies(makeFlow('10.0.0.2', 80), NetworkPolicyRuleAction.Allow);
+        direct.k8s.destinationPodNamespace = 'shop';
+        direct.k8s.destinationPodLabels = { app: 'web' };
+        const service = { ...direct, k8s: { ...direct.k8s, destinationServicePortName: 'shop/web:http' } };
+        store.upsert(direct);
+        store.upsert({ ...service, k8s: { ...service.k8s, ingressNetworkPolicyName: '' } });
+        const names = () => entryNodePolicies(store.getAll()[0]).map(p => p.name).sort();
+        expect(names()).toEqual(['out']);
+
+        // Even an identical policy must be recorded separately for the Service.
+        store.upsert(service);
+        expect(names()).toEqual(['in', 'out']);
+        store.upsert({ ...service, k8s: { ...service.k8s, ingressNetworkPolicyName: 'service-only' } });
+        store.upsert(direct);
+        expect(names()).toEqual(['in', 'out']);
     });
 
     test.each([

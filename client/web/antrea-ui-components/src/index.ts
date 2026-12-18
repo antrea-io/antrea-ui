@@ -110,4 +110,4 @@ export type { PluginNamespaceScope } from './lib/plugin-namespace-scope.js';
 export { createPluginNamespaceScope } from './lib/plugin-namespace-scope.js';
 export { flowAccess, isValidNamespaceName } from './lib/namespace-access.js';
 export { createNodeCardRegistry } from './lib/node-card.js';
-export type { NodeSelection, NodeCardItem, NodeCardProvider } from './lib/node-card.js';
+export type { NodePolicy, NodeSelection, NodeCardItem, NodeCardProvider } from './lib/node-card.js';
