@@ -5562,12 +5562,27 @@ describe('edgeLabelPosition', () => {
         expect(index.covers(x, y, width, height)).toBe(false);
     });
 
-    test('moves perpendicular to a sloping edge', () => {
-        const target = at('ledger', 126, 20);
+    test.each([
+        ['a label on a sloping edge', 126, 20, 92],
+        ['a label on a steep edge', 48 * Math.cos(87 * Math.PI / 180), 48 * Math.sin(87 * Math.PI / 180), 92],
+        ['a wide label on a steep edge', 48 * Math.cos(87 * Math.PI / 180), 48 * Math.sin(87 * Math.PI / 180), 150],
+    ])('moves %s perpendicular to the edge and clear of its line', (_, tx, ty, width) => {
+        const target = at('ledger', tx, ty);
         const index = new NodeIndex([checkout, target]);
-        const [x, y] = edgeLabelPosition(checkout, target, 0, 92, index, 24);
-        expect((x - 63) * 126 + (y - 10) * 20).toBeCloseTo(0);
-        expect(index.covers(x, y, 92, 24)).toBe(false);
+        const [x, y] = edgeLabelPosition(checkout, target, 0, width, index, 24);
+        const len = Math.hypot(tx, ty); const ux = tx / len; const uy = ty / len;
+        expect((x - tx / 2) * ux + (y - ty / 2) * uy).toBeCloseTo(0);
+        // Distance from the line, against how far the label reaches across it.
+        expect(Math.abs(x * uy - y * ux)).toBeGreaterThan((Math.abs(uy) * width + Math.abs(ux) * 24) / 2);
+        expect(index.covers(x, y, width, 24)).toBe(false);
+    });
+
+    test('moves beside a long edge that passes behind a wide node', () => {
+        const wide = { ...at('c', 300, 0), shortName: 'x'.repeat(200) };
+        const [x, y] = edgeLabelPosition(a, b, 0, WIDTH, [wide], 12);
+        expect(x).toBe(300);
+        expect(y).not.toBe(0);
+        expect(new NodeIndex([wide]).covers(x, y, WIDTH, 12)).toBe(false);
     });
 
     test('uses the other side when a neighbouring node blocks the first', () => {
