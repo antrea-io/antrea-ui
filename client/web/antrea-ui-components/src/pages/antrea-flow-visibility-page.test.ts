@@ -5549,10 +5549,43 @@ describe('edgeLabelPosition', () => {
         expect(edgeLabelPosition(a, b, 0, WIDTH, index)[0]).not.toBe(300);
     });
 
-    test('stays at the midpoint when no spot on the edge is free', () => {
-        const blocker = at('c', 300, 0);
-        const wide = { ...blocker, shortName: 'x'.repeat(200) };
-        expect(edgeLabelPosition(a, b, 0, WIDTH, [wide])).toEqual([300, 0]);
+    const checkout = at('checkout', 0, 0);
+    const ledger = at('ledger', 126, 0);
+    const start = { x: nodeBoundary(checkout, 126, 0, 1)[0], y: 0 };
+    const end = { x: nodeBoundary(ledger, 0, 0, 3)[0], y: 0 };
+
+    test.each([[60, 12], [92, 24], [150, 24]])('clears both endpoints with a %i × %i label', (width, height) => {
+        const index = new NodeIndex([checkout, ledger]);
+        const [x, y] = edgeLabelPosition(start, end, 0, width, index, height);
+        expect(x).toBeCloseTo((start.x + end.x) / 2);
+        expect(Math.abs(y)).toBeGreaterThan(height / 2);
+        expect(index.covers(x, y, width, height)).toBe(false);
+    });
+
+    test('moves perpendicular to a sloping edge', () => {
+        const target = at('ledger', 126, 20);
+        const index = new NodeIndex([checkout, target]);
+        const [x, y] = edgeLabelPosition(checkout, target, 0, 92, index, 24);
+        expect((x - 63) * 126 + (y - 10) * 20).toBeCloseTo(0);
+        expect(index.covers(x, y, 92, 24)).toBe(false);
+    });
+
+    test('uses the other side when a neighbouring node blocks the first', () => {
+        const index = new NodeIndex([checkout, ledger, at('c', 63, 60)]);
+        const [x, y] = edgeLabelPosition(start, end, 0, 92, index, 24);
+        expect(y).toBeLessThan(0);
+        expect(index.covers(x, y, 92, 24)).toBe(false);
+    });
+
+    test('keeps opposing labels on opposite sides of a short edge', () => {
+        const index = new NodeIndex([checkout, ledger]);
+        expect(edgeLabelPosition(start, end, 15, 92, index, 24)[1]).toBeGreaterThan(15);
+        expect(edgeLabelPosition(end, start, 15, 92, index, 24)[1]).toBeLessThan(-15);
+    });
+
+    test('stays at the midpoint when no nearby spot is free', () => {
+        const nodes = [checkout, ledger, at('c', 63, 60), at('d', 63, -60)];
+        expect(edgeLabelPosition(start, end, 0, 92, nodes, 24)).toEqual([(start.x + end.x) / 2, 0]);
     });
 });
 

@@ -1072,7 +1072,7 @@ export class NodeIndex {
 
 /** Where an edge's label is centred. It starts at quadMidpoint and, where a node covers that
  * spot (an edge can pass behind a node that is not one of its ends), slides along the edge to the
- * nearest spot that no node covers. With no such spot it stays at the midpoint. */
+ * nearest spot that no node covers. If the gap is too narrow, try beside the edge. */
 export function edgeLabelPosition(
     s: Pick<D3Node, 'x' | 'y'>, t: Pick<D3Node, 'x' | 'y'>, offset: number, width: number,
     nodes: readonly D3Node[] | NodeIndex, height = LABEL_LINE_HEIGHT,
@@ -1087,6 +1087,16 @@ export function edgeLabelPosition(
     for (let k = STEP; k <= len / 2; k += STEP) {
         for (const sign of [1, -1]) {
             const px = mx + ux * k * sign; const py = my + uy * k * sign;
+            if (!covered(px, py)) return [px, py];
+        }
+    }
+    // Search perpendicular to the edge, keeping opposing labels on their respective
+    // sides. Limit the detour so a label still reads as belonging to this edge.
+    const sides = offset ? [Math.sign(offset)] : [1, -1];
+    const maxDistance = 64;
+    for (let k = height / 2 + LABEL_GAP; k <= maxDistance; k += STEP) {
+        for (const sign of sides) {
+            const px = mx - uy * k * sign; const py = my + ux * k * sign;
             if (!covered(px, py)) return [px, py];
         }
     }
