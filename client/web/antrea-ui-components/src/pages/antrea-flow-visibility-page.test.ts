@@ -5717,6 +5717,57 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         restart.mockRestore();
     });
 
+    test('edge tooltip flips after content is rendered and tracks live size changes at the last pointer', async () => {
+        const { page, state } = await mountMap();
+        await update(page, state, [makeFlow()]);
+        const root = page.shadowRoot!;
+        const target = root.querySelector('.edges path')!;
+        const tip = root.querySelector<HTMLElement>('#graph-tooltip')!;
+        vi.spyOn(tip, 'getBoundingClientRect').mockImplementation(() =>
+            new DOMRect(0, 0, tip.childElementCount ? 200 : 0, tip.textContent!.includes('2 connections') ? 150 : 100));
+        target.dispatchEvent(new MouseEvent('mouseenter', { clientX: innerWidth - 10, clientY: innerHeight - 10 }));
+        expect([tip.style.left, tip.style.top]).toEqual([`${innerWidth - 222}px`, `${innerHeight - 122}px`]);
+        target.dispatchEvent(new MouseEvent('mousemove', { clientX: 20, clientY: innerHeight - 130 }));
+        expect([tip.style.left, tip.style.top]).toEqual(['32px', `${innerHeight - 118}px`]);
+        await update(page, state, [makeFlow(), makeFlow({ srcIP: '10.0.0.9' })]);
+        expect([tip.style.left, tip.style.top]).toEqual(['32px', `${innerHeight - 292}px`]);
+    });
+
+    test('tooltip placement and size exclude classic scrollbars', async () => {
+        const { page, state } = await mountMap();
+        await update(page, state, [makeFlow()]);
+        const root = page.shadowRoot!;
+        const tip = root.querySelector<HTMLElement>('#graph-tooltip')!;
+        vi.spyOn(tip, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 120, 80));
+        vi.stubGlobal('innerWidth', 315);
+        vi.stubGlobal('innerHeight', 215);
+        const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(300);
+        const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(200);
+        try {
+            root.querySelector('.edges path')!.dispatchEvent(new MouseEvent('mouseenter', { clientX: 180, clientY: 120 }));
+            expect([tip.style.left, tip.style.top]).toEqual(['48px', '28px']);
+            expect([tip.style.maxWidth, tip.style.maxHeight]).toEqual(['300px', '200px']);
+        } finally {
+            width.mockRestore();
+            height.mockRestore();
+        }
+    });
+
+    test('a stationary edge tooltip stays inside a resized viewport even when the pointer was outside its new bounds', async () => {
+        const { page, state } = await mountMap();
+        await update(page, state, Array.from({ length: 500 }, (_, i) => makeFlow({ dstPort: 8000 + i })));
+        const root = page.shadowRoot!;
+        const tip = root.querySelector<HTMLElement>('#graph-tooltip')!;
+        vi.spyOn(tip, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 240));
+        root.querySelector('.edges path')!.dispatchEvent(new MouseEvent('mouseenter', { clientX: 600, clientY: 500 }));
+        expect(tip.querySelector('.map-tooltip-ports')!.textContent).toContain('8499');
+        expect(tip.lastElementChild!.textContent).toBe(EDGE_TOOLTIP_HINT);
+        vi.stubGlobal('innerWidth', 400);
+        vi.stubGlobal('innerHeight', 240);
+        window.dispatchEvent(new Event('resize'));
+        expect([tip.style.left, tip.style.top]).toEqual(['80px', '0px']);
+    });
+
     test.each(['.edges path', '.edge-hit-targets path', '.edge-labels g'])('%s supports edge hover and selection after data refresh', async selector => {
         const { page, state } = await mountMap();
         const other = makeFlow({ dstPod: 'other-xyz34', dstIP: '10.0.0.3' });
@@ -7155,10 +7206,18 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(state._graphRef.nodes[0].internal!.bytes).toBe(3072);
         expect(tooltip.textContent).toContain('1 internal connection, 0 denied, 3.0 KB');
         expect([tooltip.style.left, tooltip.style.top]).toEqual(['42px', '52px']);
+        vi.spyOn(tooltip, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, innerHeight));
+        node.querySelector('.node-body')!.dispatchEvent(new MouseEvent('mousemove', {
+            clientX: innerWidth - 10, clientY: 50,
+        }));
+        expect([tooltip.style.left, tooltip.style.top]).toEqual([`${innerWidth - 222}px`, '0px']);
         store.upsertBatch([makeFlow({ srcNs: 'a', dstNs: 'a', srcIP: '10.0.0.9', ingressAction: NetworkPolicyRuleAction.Drop })]);
         state._entries = store.getAll();
         await page.updateComplete;
         expect(tooltip.textContent).toContain('2 internal connections, 1 denied');
+        vi.stubGlobal('innerWidth', 300);
+        window.dispatchEvent(new Event('resize'));
+        expect(tooltip.style.left).toBe('100px');
         state._entries = [];
         await page.updateComplete;
         expect(tooltip.style.opacity).toBe('0');
