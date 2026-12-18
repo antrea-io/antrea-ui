@@ -1567,6 +1567,17 @@ describe('AntreaFlowVisibilityPage — viewMode', () => {
         expect(page.shadowRoot!.querySelector('#graph-svg')).not.toBeNull();
         expect(page.shadowRoot!.querySelector('.page-title')!.textContent).toBe('Service Map');
     });
+
+    test('reflects viewMode in the host viewmode attribute', async () => {
+        const page = await mount(async () => sseResponse([]));
+        page.viewMode = 'map';
+        await page.updateComplete;
+        expect(page.getAttribute('viewmode')).toBe('map');
+
+        page.viewMode = 'list';
+        await page.updateComplete;
+        expect(page.getAttribute('viewmode')).toBe('list');
+    });
 });
 
 async function mountMap(flows: Flow[], search?: string, parent?: ShadowRoot): Promise<AntreaFlowVisibilityPage> {

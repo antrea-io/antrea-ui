@@ -1276,13 +1276,22 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             font-size: 0.875rem;
         }
 
+        /* Grow with the map when it reaches its minimum height so the page's
+           bottom padding stays below the map in short windows. */
+        :host([viewmode="map"]) { min-height: 100%; }
+        :host([viewmode="map"]), :host([viewmode="map"]) main {
+            display: flex;
+            flex-direction: column;
+        }
+        :host([viewmode="map"]) main, :host([viewmode="map"]) .page-layout { flex: 1; }
+
         .map-toolbar { margin-bottom: 8px; }
         .map-toolbar > label { display: block; margin-bottom: 4px; }
         .map-toolbar-controls { gap: 12px; flex-wrap: wrap; }
         .map-toolbar-controls > .field-select { width: 16rem; max-width: 100%; }
         .map-toolbar-controls > .field-select, .map-toolbar-controls > antrea-button, .map-edge-count { flex-shrink: 0; }
         .map-container {
-            position: relative; width: 100%; min-width: 0; height: max(360px, 70dvh);
+            position: relative; width: 100%; min-width: 0; flex: 1 1 0; min-height: max(360px, 50dvh);
             display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); row-gap: 10px;
         }
         .map-svg { grid-area: 1 / 1 / -1 / -1; display: block; width: 100%; height: 100%; box-sizing: border-box; border: 1px solid var(--antrea-color-border, #314351); border-radius: 4px; background: var(--antrea-color-bg-dark, #17242b); }
@@ -1399,7 +1408,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     // View. A property, not @state: Flow List and Service Map are second-level pages under Flow
     // Visibility in the sidebar (see antrea-nav-group in @antrea/ui-components and nav.tsx), so
     // the host drives this from the URL — there is no in-page control for it any more.
-    @property() viewMode: 'list' | 'map' = 'list';
+    @property({ reflect: true }) viewMode: 'list' | 'map' = 'list';
     @state() private _paused = false;
     /** What to show: unset is live data from the default source, with no source named in the
      * request. Set by the host, which owns the controls that choose it (see the `controls` slot),
