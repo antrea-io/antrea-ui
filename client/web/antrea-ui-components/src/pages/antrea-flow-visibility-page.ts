@@ -871,6 +871,8 @@ const EXTERNAL_SIZE = 20;
 const MIN_LABEL_OFFSET = 15;
 const LABEL_GAP = 6;
 const LABEL_LINE_HEIGHT = 12;
+/** How far beyond its own line a label may move to get clear of the nodes. */
+const MAX_LABEL_DETOUR = 48;
 // The collapsed namespace is a fixed-size node, not a hull over members it does not have, so it
 // needs a size of its own: wide and shallow enough to read as a small, empty namespace outline
 // rather than as an oversized workload.
@@ -1005,6 +1007,12 @@ export function nodeBoundary(d: D3Node, tx: number, ty: number, gap: number): [n
     return [cx + ux * (scale + gap), cy + uy * (scale + gap)];
 }
 
+/** How far a label of the given size, centred on a line with unit direction (ux, uy), reaches
+ * across that line on each side. */
+function labelExtent(ux: number, uy: number, width: number, height: number): number {
+    return (Math.abs(uy) * width + Math.abs(ux) * height) / 2;
+}
+
 /** Clip the edge to its nodes and leave room on each side for opposing labels. */
 function edgeSegment({ source, target, label, bidirectional }: D3Link) {
     let dx = target.x! - source.x!;
@@ -1013,7 +1021,7 @@ function edgeSegment({ source, target, label, bidirectional }: D3Link) {
     const [sx, sy] = nodeBoundary(source, source.x! + dx, source.y! + dy, 1);
     const [tx, ty] = nodeBoundary(target, target.x! - dx, target.y! - dy, 3);
     const length = Math.hypot(dx, dy);
-    const extent = (Math.abs(dy) * label.width + Math.abs(dx) * label.height) / (2 * length);
+    const extent = labelExtent(dx / length, dy / length, label.width, label.height);
     const offset = bidirectional ? Math.max(MIN_LABEL_OFFSET, extent + LABEL_GAP / 2) : 0;
     return { sx, sy, tx, ty, offset };
 }
@@ -1072,7 +1080,9 @@ export class NodeIndex {
 
 /** Where an edge's label is centred. It starts at quadMidpoint and, where a node covers that
  * spot (an edge can pass behind a node that is not one of its ends), slides along the edge to the
- * nearest spot that no node covers. With no such spot it stays at the midpoint. */
+ * nearest spot that no node covers. Failing that, it moves perpendicular to the edge, clear of its
+ * own line and at most MAX_LABEL_DETOUR beyond it. With no clear spot there either, it stays at
+ * the midpoint. */
 export function edgeLabelPosition(
     s: Pick<D3Node, 'x' | 'y'>, t: Pick<D3Node, 'x' | 'y'>, offset: number, width: number,
     nodes: readonly D3Node[] | NodeIndex, height = LABEL_LINE_HEIGHT,
@@ -1087,6 +1097,17 @@ export function edgeLabelPosition(
     for (let k = STEP; k <= len / 2; k += STEP) {
         for (const sign of [1, -1]) {
             const px = mx + ux * k * sign; const py = my + uy * k * sign;
+            if (!covered(px, py)) return [px, py];
+        }
+    }
+    // Search perpendicular to the edge, keeping opposing labels on their respective
+    // sides. Start where the label clears its own line, which depends on the slope, and
+    // limit the detour so a label still reads as belonging to this edge.
+    const sides = offset ? [Math.sign(offset)] : [1, -1];
+    const extent = labelExtent(ux, uy, width, height);
+    for (let k = extent + LABEL_GAP; k <= extent + MAX_LABEL_DETOUR; k += STEP) {
+        for (const sign of sides) {
+            const px = mx - uy * k * sign; const py = my + ux * k * sign;
             if (!covered(px, py)) return [px, py];
         }
     }

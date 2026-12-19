@@ -5549,10 +5549,58 @@ describe('edgeLabelPosition', () => {
         expect(edgeLabelPosition(a, b, 0, WIDTH, index)[0]).not.toBe(300);
     });
 
-    test('stays at the midpoint when no spot on the edge is free', () => {
-        const blocker = at('c', 300, 0);
-        const wide = { ...blocker, shortName: 'x'.repeat(200) };
-        expect(edgeLabelPosition(a, b, 0, WIDTH, [wide])).toEqual([300, 0]);
+    const checkout = at('checkout', 0, 0);
+    const ledger = at('ledger', 126, 0);
+    const start = { x: nodeBoundary(checkout, 126, 0, 1)[0], y: 0 };
+    const end = { x: nodeBoundary(ledger, 0, 0, 3)[0], y: 0 };
+
+    test.each([[60, 12], [92, 24], [150, 24]])('clears both endpoints with a %i × %i label', (width, height) => {
+        const index = new NodeIndex([checkout, ledger]);
+        const [x, y] = edgeLabelPosition(start, end, 0, width, index, height);
+        expect(x).toBeCloseTo((start.x + end.x) / 2);
+        expect(Math.abs(y)).toBeGreaterThan(height / 2);
+        expect(index.covers(x, y, width, height)).toBe(false);
+    });
+
+    test.each([
+        ['a label on a sloping edge', 126, 20, 92],
+        ['a label on a steep edge', 48 * Math.cos(87 * Math.PI / 180), 48 * Math.sin(87 * Math.PI / 180), 92],
+        ['a wide label on a steep edge', 48 * Math.cos(87 * Math.PI / 180), 48 * Math.sin(87 * Math.PI / 180), 150],
+    ])('moves %s perpendicular to the edge and clear of its line', (_, tx, ty, width) => {
+        const target = at('ledger', tx, ty);
+        const index = new NodeIndex([checkout, target]);
+        const [x, y] = edgeLabelPosition(checkout, target, 0, width, index, 24);
+        const len = Math.hypot(tx, ty); const ux = tx / len; const uy = ty / len;
+        expect((x - tx / 2) * ux + (y - ty / 2) * uy).toBeCloseTo(0);
+        // Distance from the line, against how far the label reaches across it.
+        expect(Math.abs(x * uy - y * ux)).toBeGreaterThan((Math.abs(uy) * width + Math.abs(ux) * 24) / 2);
+        expect(index.covers(x, y, width, 24)).toBe(false);
+    });
+
+    test('moves beside a long edge that passes behind a wide node', () => {
+        const wide = { ...at('c', 300, 0), shortName: 'x'.repeat(200) };
+        const [x, y] = edgeLabelPosition(a, b, 0, WIDTH, [wide], 12);
+        expect(x).toBe(300);
+        expect(y).not.toBe(0);
+        expect(new NodeIndex([wide]).covers(x, y, WIDTH, 12)).toBe(false);
+    });
+
+    test('uses the other side when a neighbouring node blocks the first', () => {
+        const index = new NodeIndex([checkout, ledger, at('c', 63, 60)]);
+        const [x, y] = edgeLabelPosition(start, end, 0, 92, index, 24);
+        expect(y).toBeLessThan(0);
+        expect(index.covers(x, y, 92, 24)).toBe(false);
+    });
+
+    test('keeps opposing labels on opposite sides of a short edge', () => {
+        const index = new NodeIndex([checkout, ledger]);
+        expect(edgeLabelPosition(start, end, 15, 92, index, 24)[1]).toBeGreaterThan(15);
+        expect(edgeLabelPosition(end, start, 15, 92, index, 24)[1]).toBeLessThan(-15);
+    });
+
+    test('stays at the midpoint when no nearby spot is free', () => {
+        const nodes = [checkout, ledger, at('c', 63, 60), at('d', 63, -60)];
+        expect(edgeLabelPosition(start, end, 0, 92, nodes, 24)).toEqual([(start.x + end.x) / 2, 0]);
     });
 });
 
