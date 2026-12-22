@@ -191,10 +191,17 @@ export class AntreaOverviewPage extends SessionAwarePage {
             grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
             gap: var(--antrea-space-md, 1rem);
         }
-        /* Every tile is the height of the tallest one in its row, so a two-line heading like
-           "K8s Network Policies" doesn't leave its neighbours short. Grid items already stretch;
-           this passes that height down to antrea-card's internal wrapper. */
+        /* Let shorter headings fill the extra space in each row so the dividers and
+           counts stay aligned when a longer resource name wraps. */
         .stat-grid antrea-card { height: 100%; }
+        .stat-grid antrea-card::part(card) {
+            display: flex;
+            flex-direction: column;
+        }
+        .stat-grid antrea-card::part(header) {
+            flex-grow: 1;
+            align-content: center;
+        }
         .stat-value {
             font-size: 2rem;
             font-weight: var(--antrea-font-weight-bold, 600);

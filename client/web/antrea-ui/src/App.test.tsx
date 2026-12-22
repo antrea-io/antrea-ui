@@ -51,7 +51,7 @@ type SessionResponse = { mode: string, username: string } | null; // null = 401
 // those tests don't have to restate the /api/v1/settings and /auth/session branches themselves.
 function stubFetchWithSession(
     session: boolean | { mode: string, username: string } | (() => SessionResponse),
-    routes: Record<string, () => Response> = {},
+    routes: Record<string, () => Response | Promise<Response>> = {},
 ) {
     const resolve: () => SessionResponse = typeof session === 'function'
         ? session
@@ -106,6 +106,104 @@ describe('App', () => {
         expect(store.getState().session).toBe('authenticated');
     });
 
+    test('About loads versions on demand and closes', async () => {
+        const fetchMock = stubFetchWithSession(true, {
+            '/api/v1/k8s/version': () => jsonResponse({ gitVersion: 'v1.33.1' }),
+            '/api/v1/k8s/apis/crd.antrea.io/v1beta1/antreacontrollerinfos/antrea-controller':
+                () => jsonResponse({ version: 'v2.5.0' }),
+        });
+        const { getByText } = render(<App />, { wrapper: MemoryRouter });
+        await waitFor(() => expect(document.querySelector('dialog')).not.toBeNull());
+        const dialog = document.querySelector('dialog')!;
+        // jsdom has no modal dialog implementation.
+        dialog.showModal = vi.fn();
+        dialog.close = vi.fn(() => dialog.dispatchEvent(new Event('close')));
+        expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/k8s/version'))).toBe(false);
+        fireEvent.click(getByText('About'));
+        expect(dialog.showModal).toHaveBeenCalled();
+        await waitFor(() => expect(dialog.textContent).toContain('v2.5.0'));
+        expect(dialog.textContent).toContain('v1.33.1');
+        expect(dialog.textContent).toContain('Antrea UI Version');
+        expect(dialog.textContent).toContain('Browser');
+        fireEvent.click(getByText('Close'));
+        expect(dialog.querySelector('dl')).toBeNull();
+    });
+
+    test.each([
+        [401, 200],
+        [200, 401],
+        [401, 401],
+    ])('About logs out once for Kubernetes status %i and controller status %i', async (kubernetes, controller) => {
+        const navigateMock = vi.mocked(navigateTo);
+        navigateMock.mockClear();
+        stubFetchWithSession(() => navigateMock.mock.calls.length ? null : { mode: 'admin', username: 'admin' }, {
+            '/api/v1/k8s/version': () => jsonResponse({ gitVersion: 'v1.33.1' }, kubernetes),
+            '/api/v1/k8s/apis/crd.antrea.io/v1beta1/antreacontrollerinfos/antrea-controller':
+                () => jsonResponse({ version: 'v2.5.0' }, controller),
+        });
+        const { findByText } = render(<App />, { wrapper: MemoryRouter });
+        const about = await findByText('About');
+        document.querySelector('dialog')!.showModal = vi.fn();
+        fireEvent.click(about);
+        await waitFor(() => expect(store.getState().session).toBe('anonymous'));
+        expect(navigateMock).toHaveBeenCalledTimes(1);
+        expect(navigateMock.mock.calls[0][0]).toContain('/auth/logout?');
+        expect(document.querySelector('antrea-login-page')).not.toBeNull();
+    });
+
+    test('About handles a version request that returns 401 after the dialog closes', async () => {
+        const navigateMock = vi.mocked(navigateTo);
+        navigateMock.mockClear();
+        let respond!: (response: Response) => void;
+        const pending = new Promise<Response>(resolve => { respond = resolve; });
+        stubFetchWithSession(() => navigateMock.mock.calls.length ? null : { mode: 'admin', username: 'admin' }, {
+            '/api/v1/k8s/version': () => pending,
+            '/api/v1/k8s/apis/crd.antrea.io/v1beta1/antreacontrollerinfos/antrea-controller':
+                () => jsonResponse({ version: 'v2.5.0' }),
+        });
+        const { findByText } = render(<App />, { wrapper: MemoryRouter });
+        const about = await findByText('About');
+        const dialog = document.querySelector('dialog')!;
+        dialog.showModal = vi.fn();
+        fireEvent.click(about);
+        await findByText('v2.5.0');
+        fireEvent(dialog, new Event('close'));
+        expect(dialog.querySelector('dl')).toBeNull();
+
+        respond(jsonResponse({}, 401));
+        await waitFor(() => expect(store.getState().session).toBe('anonymous'));
+        expect(navigateMock).toHaveBeenCalledTimes(1);
+    });
+
+    test('About keeps the session when a controller request is forbidden', async () => {
+        stubFetchWithSession(true, {
+            '/api/v1/k8s/version': () => jsonResponse({ gitVersion: 'v1.33.1' }),
+            '/api/v1/k8s/apis/crd.antrea.io/v1beta1/antreacontrollerinfos/antrea-controller':
+                () => jsonResponse({}, 403),
+        });
+        const { findByText } = render(<App />, { wrapper: MemoryRouter });
+        const about = await findByText('About');
+        document.querySelector('dialog')!.showModal = vi.fn();
+        fireEvent.click(about);
+        expect((await findByText('Unavailable')).previousElementSibling?.textContent).toBe('Antrea Version');
+        expect(store.getState().session).toBe('authenticated');
+    });
+
+    test('About respects controller access and still displays Kubernetes information', async () => {
+        const fetchMock = stubFetchWithSession(true, {
+            '/api/v1/access-summary': () => jsonResponse({ namespaces: [], rules: { resourceRules: [], nonResourceRules: [] } }),
+            '/api/v1/k8s/version': () => jsonResponse({ gitVersion: 'v1.33.1' }),
+        });
+        const { getByText } = render(<App />, { wrapper: MemoryRouter });
+        await waitFor(() => expect(document.querySelector('dialog')).not.toBeNull());
+        const dialog = document.querySelector('dialog')!;
+        dialog.showModal = vi.fn();
+        fireEvent.click(getByText('About'));
+        await waitFor(() => expect(dialog.textContent).toContain('v1.33.1'));
+        expect(dialog.textContent).toContain('Unavailable');
+        expect(fetchMock.mock.calls.some(([url]) => url.includes('antreacontrollerinfos'))).toBe(false);
+    });
+
     test('an existing session shows the username and account kind in the header', async () => {
         stubFetchWithSession(true);
 
@@ -150,7 +248,7 @@ describe('App', () => {
         render(<App />, { wrapper: MemoryRouter });
         await waitFor(() => expect(document.querySelector('antrea-login-page')).toBeNull());
 
-        const logoutButton = document.querySelector('antrea-button')!;
+        const logoutButton = Array.from(document.querySelectorAll('antrea-button')).find(b => b.textContent === 'Logout')!;
         fireEvent.click(logoutButton);
 
         await waitFor(() => expect(document.querySelector('antrea-login-page')).not.toBeNull());

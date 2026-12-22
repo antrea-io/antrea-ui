@@ -307,7 +307,7 @@ interface WorkloadNode {
      * over-counts a Pod that restarted with a new address, and for a host-network Pod it is a
      * Node address. */
     addresses?: Set<string>;
-    internal?: { connections: number; denied: number; bytes: number; estimated?: boolean; historicalDenial?: boolean };
+    internal?: { connections: number; denied: number; unprotected: number; bytes: number; estimated?: boolean; historicalDenial?: boolean };
 }
 function nodeToSelection(node: D3Node): NodeSelection {
     switch (node.kind) {
@@ -522,7 +522,7 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
             if (!node) {
                 node = id.startsWith('namespace:') && desc.kind === 'workload'
                     ? { id, shortName: desc.namespace, namespace: desc.namespace, kind: 'namespace', detail: '', serviceOnly: false,
-                        internal: { connections: 0, denied: 0, bytes: 0 } }
+                        internal: { connections: 0, denied: 0, unprotected: 0, bytes: 0 } }
                     : nodeFor(desc, id);
                 nodeMap.set(id, node);
             }
@@ -542,6 +542,7 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
                 internal.connections += connections;
                 internal.bytes += forward + reverse;
                 internal.denied += denied;
+                internal.unprotected += entry.identities?.unprotected ?? 0;
                 if (entry.identities?.estimated) internal.estimated = true;
                 if (isDenied(entry)) internal.historicalDenial = true;
             }
@@ -577,8 +578,8 @@ function buildGraph(entries: FlowEntry[], folded = false, expanded = new Set<str
         node.serviceOnly = node.kind === 'workload' && !workloadIds.has(node.id);
         if (node.addresses) node.detail = addressesLabel(node.addresses);
         if (node.internal) {
-            const { connections, denied, estimated } = node.internal;
-            node.detail = `${shownCount(connections, estimated)} internal · ${shownCount(denied, estimated)} denied`;
+            const { connections, denied, unprotected, estimated } = node.internal;
+            node.detail = `${shownCount(connections, estimated)} internal · ${shownCount(denied, estimated)} denied · ${shownCount(unprotected, estimated)} unprotected`;
         }
     }
     return { nodes: Array.from(nodeMap.values()), edges: Array.from(edgeMap.values()), edgeMap, nodeMap };
@@ -660,7 +661,7 @@ const MAP_COLOR_VAR = {
     nodeStroke: 'var(--antrea-color-map-node-stroke, #6a9fb5)',
     nodeText: 'var(--antrea-color-map-node-text, #e0e8ec)',
     nodeNamespaceText: 'var(--antrea-color-map-node-namespace-text, rgba(106,159,181,0.7))',
-    // A colour of its own for the fully anonymous peer: it reuses External's diamond because the
+    // A colour of its own for the fully anonymous peer: it reuses External's circle because the
     // two are structurally the same, but they must not read as the same thing.
     undisclosedFill: 'var(--antrea-color-map-undisclosed-fill, #33283d)',
     undisclosedStroke: 'var(--antrea-color-map-undisclosed-stroke, #a98bc4)',
@@ -741,8 +742,8 @@ function nodeHighlightLabel(node: D3Node): string {
 }
 
 function namespaceTrafficTooltip(internal: NonNullable<WorkloadNode['internal']>): string {
-    const { connections, denied, estimated, bytes } = internal;
-    return `${countOf(connections, 'internal connection', estimated)}, ${shownCount(denied, estimated)} denied, ${formatBytes(bytes)}.`
+    const { connections, denied, unprotected, estimated, bytes } = internal;
+    return `${countOf(connections, 'internal connection', estimated)}, ${shownCount(denied, estimated)} denied, ${shownCount(unprotected, estimated)} unprotected, ${formatBytes(bytes)}.`
         + (internal.historicalDenial && !denied ? ' Denied earlier.' : '')
         + (estimated ? ' ' + ESTIMATE_NOTE : '');
 }
@@ -827,11 +828,11 @@ function isShiftF10(event: KeyboardEvent): boolean {
 
 export interface D3Node extends d3.SimulationNodeDatum { internal?: WorkloadNode['internal']; userPinned?: boolean; hideNamespace?: boolean; id: string; shortName: string; namespace: string; kind: NodeKind; detail: string; serviceOnly: boolean; }
 
-/** Whether this node is drawn as a diamond: an aggregate of unbounded cardinality with no
+/** Whether this node is drawn as a circle: an aggregate of unbounded cardinality with no
  * namespace, excluded from the hulls and not drillable. `undisclosed` reuses External's shape
  * because it is structurally the same object - in a different colour, because External means
  * outside the cluster and this means inside it and withheld. */
-function isDiamond(d: { kind: NodeKind }): boolean {
+function isCircular(d: { kind: NodeKind }): boolean {
     return d.kind === 'external' || d.kind === 'undisclosed';
 }
 
@@ -867,7 +868,7 @@ const NODE_RX = 8;
 const NAMESPACE_NODE_CLEARANCE = 2;
 const NODE_PADDING_X = 14;
 const NODE_PADDING_Y = 8;
-const EXTERNAL_SIZE = 20;
+const PEER_RADIUS = 42;
 const MIN_LABEL_OFFSET = 15;
 const LABEL_GAP = 6;
 const LABEL_LINE_HEIGHT = 12;
@@ -877,6 +878,8 @@ const MAX_LABEL_DETOUR = 48;
 // needs a size of its own: wide and shallow enough to read as a small, empty namespace outline
 // rather than as an oversized workload.
 const COLLAPSED_NS_MIN_WIDTH = 150;
+// Reserve space for all three counters without resizing the graph on live updates.
+const NS_COUNTER_WIDTH = 240;
 const COLLAPSED_NS_HEIGHT = 56;
 const DISCLOSURE_TARGET = 24;
 const DISCLOSURE_TRIANGLE = 'M-3.5,-5 L4,0 L-3.5,5 Z';
@@ -968,10 +971,17 @@ function renderEdgeLabel(this: SVGGElement, { label }: D3Link) {
 }
 
 function nodeHalfSize(d: D3Node): { hw: number; hh: number } {
-    if (isDiamond(d)) return { hw: EXTERNAL_SIZE, hh: EXTERNAL_SIZE };
+    if (isCircular(d)) {
+        // A single undisclosed peer may show a full IPv6 address under the label.
+        const radius = Math.max(PEER_RADIUS, textWidth(d.detail, 9) / 2 + 10);
+        return { hw: radius, hh: radius };
+    }
     const w = Math.max(textWidth(d.shortName, 12), d.hideNamespace || d.kind === 'namespace' ? 0 : textWidth(d.detail, 9)) + NODE_PADDING_X * 2 + (d.kind === 'undisclosedNamespace' ? LOCK_SIZE + 6 : 0);
     if (d.kind === 'undisclosedNamespace' || d.kind === 'namespace') {
-        return { hw: Math.max(w + (d.kind === 'namespace' ? DISCLOSURE_TARGET : 0), COLLAPSED_NS_MIN_WIDTH) / 2, hh: (COLLAPSED_NS_HEIGHT + NODE_PADDING_Y) / 2 };
+        const width = d.kind === 'namespace'
+            ? Math.max(w + DISCLOSURE_TARGET, NS_COUNTER_WIDTH)
+            : Math.max(w, COLLAPSED_NS_MIN_WIDTH);
+        return { hw: width / 2, hh: (COLLAPSED_NS_HEIGHT + NODE_PADDING_Y) / 2 };
     }
     const hh = ((d.hideNamespace ? 24 : 38) + NODE_PADDING_Y) / 2;
     // A pill is a rect with rx = hh. Narrower than a circle, SVG clamps rx to the half width and
@@ -991,7 +1001,7 @@ export function nodeBoundary(d: D3Node, tx: number, ty: number, gap: number): [n
         hh += NAMESPACE_NODE_CLEARANCE;
     }
     let scale: number;
-    if (isDiamond(d)) scale = hw / (Math.abs(ux) + Math.abs(uy));
+    if (isCircular(d)) scale = hw;
     else if (Math.abs(ux) * hh > Math.abs(uy) * hw) scale = hw / Math.abs(ux);
     else scale = hh / Math.abs(uy);
     if (d.serviceOnly) {
@@ -1121,7 +1131,6 @@ function labelTransform(link: D3Link, index: NodeIndex): string {
 }
 
 function nodeCollideRadius(d: D3Node): number {
-    if (isDiamond(d)) return EXTERNAL_SIZE + 4;
     const { hw } = nodeHalfSize(d);
     return hw + 4;
 }
@@ -1265,6 +1274,7 @@ function renderPager(start: number, pageSize: number, count: number, move: (step
 
 export class AntreaFlowVisibilityPage extends SessionAwarePage {
     static styles = [pageStyles, pickerStyles, css`
+        .row, .flow-controls { flex-wrap: wrap; }
         .flow-controls { margin-inline-start: auto; display: flex; align-items: center; gap: 0.5rem; }
         .filter-bar { display: flex; flex-direction: column; gap: 0.75rem; }
         /* The groups of a line stretch to the same height, and each keeps its controls at the
@@ -1287,7 +1297,8 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             font-size: var(--antrea-font-size-base, 0.875rem); cursor: pointer;
         }
         .outcome-group input { margin: 0; accent-color: var(--antrea-color-primary, #0079b8); }
-        .status-row { display: flex; align-items: center; gap: 1.5rem; flex-wrap: wrap; font-size: 0.75rem; color: var(--antrea-color-text-muted, #adbbc4); }
+        .flow-warnings:not(:has(.warn)) { display: none; }
+        .flow-warnings, .status-row { display: flex; align-items: center; gap: 1.5rem; flex-wrap: wrap; font-size: 0.75rem; color: var(--antrea-color-text-muted, #adbbc4); }
         .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 
         .multiselect { position: relative; min-width: 160px; }
@@ -2457,11 +2468,31 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
 
         const d3svg = d3.select(svg);
         const previousNodes = this._simulation?.nodes() ?? [];
+        // Eviction can replace an address count with a much wider IPv6 address. Check
+        // before reconciliation overwrites the old labels, then settle growing peers like additions.
+        const growing = previousNodes.filter(node => {
+            const next = graph.nodeMap.get(node.id);
+            return next?.addresses && nodeCollideRadius(next) > nodeCollideRadius(node);
+        });
         const { nodes: d3Nodes, added } = reconcileMapNodes<D3Node>(
             previousNodes, graph.nodes.map(node => ({ ...node, hideNamespace: expandedEndpoint(node.id) })),
             structural, { x: this._svgWidth / 2, y: this._svgHeight / 2 },
             n => n.hideNamespace ? n.namespace : undefined,
         );
+        const settling = new Set(added);
+        for (const node of growing) {
+            if (!node.userPinned) {
+                settling.add(node);
+                continue;
+            }
+            // Preserve drag positions by letting only overlapping neighbours move.
+            const radius = nodeCollideRadius(node);
+            for (const other of d3Nodes) {
+                if (!other.userPinned && Math.hypot(other.x! - node.x!, other.y! - node.y!) < radius + nodeCollideRadius(other)) {
+                    settling.add(other);
+                }
+            }
+        }
         const previousWorkloadNamespaces = new Set(previousNodes.filter(n => n.kind === 'workload').map(n => n.namespace));
         const namespaceTransition = !resetPositions && added.some(n =>
             (n.kind === 'workload' && previousGraph.nodeMap.has(`namespace:${n.namespace}`)) ||
@@ -2763,18 +2794,18 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             g.attr('data-appearance', appearance);
             g.selectAll('*').remove();
             if (d.kind === 'external' || d.kind === 'undisclosed') {
-                const s = EXTERNAL_SIZE;
+                const { hw: radius } = nodeHalfSize(d);
                 const stroke = d.kind === 'external' ? MAP_COLOR_VAR.externalStroke : MAP_COLOR_VAR.undisclosedStroke;
                 const fill = d.kind === 'external' ? MAP_COLOR_VAR.externalFill : MAP_COLOR_VAR.undisclosedFill;
-                g.append('polygon').attr('points', `0,${-s} ${s},0 0,${s} ${-s},0`).style('fill', fill).style('stroke', stroke).attr('stroke-width', 2);
-                const label = g.append('text').attr('dy', s + 14).attr('text-anchor', 'middle').style('fill', stroke).attr('font-size', '11px').attr('font-weight', '600');
+                g.append('circle').attr('r', radius).style('fill', fill).style('stroke', stroke).attr('stroke-width', 2);
+                const label = g.append('text').attr('dy', 4).attr('text-anchor', 'middle').style('fill', stroke).attr('font-size', '11px').attr('font-weight', '600');
                 if (d.kind === 'undisclosed') {
                     // A static marker only: there is no namespace to name, so there is nothing
                     // actionable to say and no tooltip behind it. The label already carries the
                     // meaning.
-                    appendLock(g, -6, -s - 20, stroke);
+                    appendLock(g, -6, -24, stroke);
                     label.text(d.shortName);
-                    g.append('text').text(d.detail).attr('dy', s + 27).attr('text-anchor', 'middle').style('fill', stroke).attr('font-size', '9px');
+                    g.append('text').text(d.detail).attr('dy', 19).attr('text-anchor', 'middle').style('fill', stroke).attr('font-size', '9px');
                 } else {
                     label.text(d.shortName);
                 }
@@ -2953,7 +2984,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         const full = !resetPositions && !namespaceTransition && (initial || (this._mapLayoutFull && simulation.alpha() >= simulation.alphaMin()));
         const continuingLayout = this._mapLayoutPending && simulation.alpha() >= simulation.alphaMin();
         for (const n of this._settlePinned) if (!nodeById.has(n.id)) this._settlePinned.delete(n);
-        if (added.length) simulation.force('anchorX', null).force('anchorY', null);
+        if (settling.size) simulation.force('anchorX', null).force('anchorY', null);
         const layoutLink = d3.forceLink<D3Node, D3Link>(layoutLinks).id(d => d.id).distance(link => {
             const source = link.source as D3Node, target = link.target as D3Node;
             // A distant peer must not pull a new member out of an established namespace.
@@ -2989,7 +3020,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         if (full) {
             simulation.force('center', d3.forceCenter<D3Node>(this._svgWidth / 2, this._svgHeight / 2))
                 .force('anchorX', null).force('anchorY', null);
-        } else if (added.length) {
+        } else if (settling.size) {
             // Fixed nodes cannot absorb forceCenter's correction. Anchor only the free nodes
             // near their seeds while bounded charge and collision separate overlaps.
             const anchors = new Map(d3Nodes.map(n => [n.id, { x: n.x!, y: n.y! }]));
@@ -3000,17 +3031,20 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         if (!d3Nodes.length) {
             simulation.stop();
             finishLayout();
-        } else if (added.length && !resetPositions) {
+        } else if (settling.size && !resetPositions) {
             // Batches arriving during a hidden layout must let it cool so the map becomes interactive.
             if (full && initial) simulation.alpha(1);
             else if (namespaceTransition || !this._mapLayoutStatic || !continuingLayout) simulation.alpha(0.15);
             this._mapLayoutPending = true;
             this._mapLayoutFull = full;
             this._mapLayoutStatic = this._mapLayoutStatic || full || namespaceTransition;
-            // New arrivals must not freeze nodes that are still settling, including expanded
-            // workloads. Existing temporary and user pins already keep stable nodes in place.
+            // A growing peer may still be temporarily pinned from a previous batch.
+            for (const n of settling) {
+                if (this._settlePinned.delete(n)) { n.fx = null; n.fy = null; }
+            }
+            // New arrivals must not freeze nodes that are still settling, including expanded workloads.
             if (!full && !continuingLayout) {
-                for (const n of pinMapNodes(d3Nodes.filter(n => !added.includes(n)))) this._settlePinned.add(n);
+                for (const n of pinMapNodes(d3Nodes.filter(n => !settling.has(n)))) this._settlePinned.add(n);
             }
             simulation.alphaTarget(0).restart();
         } else if (newViewport && this._mapLayoutPending && simulation.alpha() >= simulation.alphaMin()) {
@@ -3092,7 +3126,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
      * looks nothing like the edge panel a few pixels away, and it takes about a second to appear.
      * Assistive technology gets a description instead, from aria-description: a withheld
      * Namespace's body carries its tooltip text, and a folded Namespace's expand arrow carries
-     * only its internal connection and denied counts, not the byte count or the hints. A <title>
+     * only its internal connection and verdict counts, not the byte count or the hints. A <title>
      * as well would pop a native tooltip on top of this one.
      */
     private _showNodeTooltip(event: MouseEvent | undefined, heading: string, body: string, hints: string[]) {
@@ -3234,7 +3268,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         `;
     }
 
-    private _renderFilters() {
+    private _renderStatus() {
         const success = 'var(--antrea-color-success, #60b515)';
         const warning = 'var(--antrea-color-warning, #f5a623)';
         const danger = 'var(--antrea-color-danger, #f54f47)';
@@ -3246,6 +3280,20 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         const statusText = this._following
             ? (this._connected ? 'Connected' : this._paused ? 'Paused' : this._reconnecting ? 'Reconnecting' : 'Disconnected')
             : ({ idle: 'Select a scope', loading: 'Loading', complete: 'Query complete', error: 'Query failed' }[this._queryState]);
+        return html`
+            <div class="status-row">
+                <span style="display:inline-flex;align-items:center;gap:6px">
+                    <span class="status-dot" style="background-color:${statusColor}"></span>
+                    ${statusText}
+                </span>
+                ${connectionSummary(this._entries)}
+                <span class="text-muted">${this._following ? `Records received since ${this._since}` : 'Query results'}</span>
+                ${!this._following ? html`<span>${this._snapshotCount} snapshots received</span>` : nothing}
+            </div>
+        `;
+    }
+
+    private _renderFilters() {
         return html`
             <div class="filter-bar">
                 <div class="filter-row">
@@ -3298,18 +3346,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                     <div class="filter-actions">
                         <antrea-button type="button" @click=${this._onApplyFilters}>Apply Filters</antrea-button>
                         <antrea-button type="button" action="outline" @click=${this._onResetFilters}>Reset</antrea-button>
-                        ${this._following ? html`<antrea-button type="button" action="outline" @click=${this._onPauseToggle}>${this._paused ? 'Resume' : 'Pause'}</antrea-button>` : nothing}
-                        ${this._following ? html`<antrea-button type="button" action="outline" @click=${this._clearFlows}>Clear</antrea-button>` : nothing}
                     </div>
                 </div>
-                <div class="status-row">
-                    <span style="display:inline-flex;align-items:center;gap:6px">
-                        <span class="status-dot" style="background-color:${statusColor}"></span>
-                        ${statusText}
-                    </span>
-                    ${connectionSummary(this._entries)}
-                    <span class="text-muted">${this._following ? `Records received since ${this._since}` : 'Query results'}</span>
-                    ${!this._following ? html`<span>${this._snapshotCount} snapshots received</span>` : nothing}
+                <div class="flow-warnings">
                     ${this._droppedCount > 0 ? html`<span class="warn">${countOf(this._droppedCount, 'flow record')} dropped by the source. Bytes and counts may be partial.</span>` : nothing}
                     ${this._evictionWarning && this._following ? html`<span class="warn">Store limit reached, oldest entries evicted. Bytes and counts may be partial.</span>` : nothing}
                     ${!this._following && this._truncated ? html`<span class="warn">Result truncated at ${this._resultLimit} records. Counts may be partial and some connections may show partial totals. ${NARROW_QUERY_HINT}</span>` : nothing}
@@ -3654,7 +3693,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 }}
                 @click=${() => this._closeNodeCard(true)}>✕</button>
             <div class="node-card-heading">
-                ${card.kind ? html`<div class="node-card-kind">${card.kind}</div>` : nothing}
+                ${card.kind ? html`<div class="node-card-kind">${card.kind}:</div>` : nothing}
                 <div class="node-card-name">${card.heading}</div>
             </div>
             <div class="edge-details-rows">${this._renderNodeCardDetails(node)}</div>
@@ -3812,10 +3851,11 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                         `)}
                         <div class="legend-row"><svg width="24" height="6"><line x1="0" y1="3" x2="24" y2="3" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4"/></svg><span>Policy outcome varies by connection</span></div>
                         <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nsHullFill};stroke:${MAP_COLOR_VAR.nsHullStroke}" stroke-width="1" stroke-dasharray="4,2"/></svg><span>Namespace</span></div>
+                        <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nsHullFill};stroke:${EDGE_COLOR_VAR.drop}" stroke-width="1" stroke-dasharray="4,2"/></svg><span>Namespace with denied internal connections</span></div>
                         <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="6" ry="6" style="fill:${MAP_COLOR_VAR.nodeFill};stroke:${MAP_COLOR_VAR.nodeStroke}" stroke-width="1.5"/></svg><span>Service (destination only)</span></div>
                         <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nodeFill};stroke:${MAP_COLOR_VAR.nodeStroke}" stroke-width="1.5"/></svg><span>Workload</span></div>
-                        <div class="legend-row"><svg width="24" height="14"><polygon points="12,1 23,7 12,13 1,7" style="fill:${MAP_COLOR_VAR.externalFill};stroke:${MAP_COLOR_VAR.externalStroke}" stroke-width="1.5"/></svg><span>External</span></div>
-                        <div class="legend-row"><svg width="24" height="14"><polygon points="12,1 23,7 12,13 1,7" style="fill:${MAP_COLOR_VAR.undisclosedFill};stroke:${MAP_COLOR_VAR.undisclosedStroke}" stroke-width="1.5"/></svg><span>Undisclosed (in cluster)</span></div>
+                        <div class="legend-row"><svg width="24" height="14"><circle cx="12" cy="7" r="6" style="fill:${MAP_COLOR_VAR.externalFill};stroke:${MAP_COLOR_VAR.externalStroke}" stroke-width="1.5"/></svg><span>External</span></div>
+                        <div class="legend-row"><svg width="24" height="14"><circle cx="12" cy="7" r="6" style="fill:${MAP_COLOR_VAR.undisclosedFill};stroke:${MAP_COLOR_VAR.undisclosedStroke}" stroke-width="1.5"/></svg><span>Undisclosed (in cluster)</span></div>
                     </div>
                 </div>
                 <div class="map-controls" part="map-controls" role="group" aria-label="Map controls">
@@ -3846,7 +3886,14 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 <div class="page-layout" style="max-width:100%">
                     <div class="row">
                         <p class="page-title">${this.viewMode === 'list' ? 'Flow List' : 'Service Map'}</p>
-                        <div class="flow-controls"><slot name="controls"></slot></div>
+                        ${this._renderStatus()}
+                        <div class="flow-controls">
+                            ${this._following ? html`
+                                <antrea-button type="button" action="outline" @click=${this._onPauseToggle}>${this._paused ? 'Resume' : 'Pause'}</antrea-button>
+                                <antrea-button type="button" action="outline" @click=${this._clearFlows}>Clear</antrea-button>
+                            ` : nothing}
+                            <slot name="controls"></slot>
+                        </div>
                     </div>
 
                     ${this._renderFilters()}

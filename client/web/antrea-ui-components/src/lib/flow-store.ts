@@ -61,7 +61,10 @@ export interface FlowEntry {
     // with sums of the key's delta counters, even when the source also reports totals.
     flow: Flow;
     // Plugins may retain entries across updates. Only expose counts for this snapshot.
-    identities?: Readonly<Pick<FlowIdentities, 'connections' | 'denied' | 'estimated'>>;
+    identities?: Readonly<Pick<FlowIdentities, 'connections' | 'denied' | 'estimated'> & {
+        // Older hosts omit this count.
+        unprotected?: number;
+    }>;
     rateWindowMs?: number;
     expiresAt?: number;
     firstSeen: number;
@@ -227,8 +230,8 @@ export class FlowStore {
             this.identities.set(key, counter);
         }
         counter.add(flow);
-        const { connections, denied, estimated } = counter;
-        return { connections, denied, estimated };
+        const { connections, denied, unprotected, estimated } = counter;
+        return { connections, denied, unprotected, estimated };
     }
 
     // finite marks a snapshot from a finite query, which is not one more sample of a live rate and

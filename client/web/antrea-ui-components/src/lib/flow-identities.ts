@@ -66,6 +66,9 @@ export class FlowIdentities {
     private sketches?: Uint8Array;
     connections = 0;
     denied = 0;
+    unprotected = 0;
+    // One bit per exact table slot, independent of its denial flag.
+    private unprotectedSlots = 0;
 
     get estimated(): boolean { return !!this.sketches; }
 
@@ -73,9 +76,15 @@ export class FlowIdentities {
         const port = flow.transport.sourcePort;
         const hash = fingerprint(flow.startTs ? `${port}|${flow.startTs}` : String(port));
         const denied = denies(flow.k8s.ingressNetworkPolicyRuleAction) || denies(flow.k8s.egressNetworkPolicyRuleAction);
+        const unprotected = flow.k8s.ingressNetworkPolicyRuleAction === NetworkPolicyRuleAction.NoAction
+            && flow.k8s.egressNetworkPolicyRuleAction === NetworkPolicyRuleAction.NoAction;
         if (this.table) {
             for (let i = 0; i < this.connections; i++) {
                 if ((this.table[i] & ~1) !== hash) continue;
+                if (unprotected && !(this.unprotectedSlots & (1 << i))) {
+                    this.unprotectedSlots |= 1 << i;
+                    this.unprotected++;
+                }
                 if (denied && !(this.table[i] & 1)) {
                     this.table[i] |= 1;
                     this.denied++;
@@ -83,27 +92,38 @@ export class FlowIdentities {
                 return;
             }
             if (this.connections < EXACT_LIMIT) {
+                if (unprotected) {
+                    this.unprotectedSlots |= 1 << this.connections;
+                    this.unprotected++;
+                }
                 this.table[this.connections++] = hash | Number(denied);
                 if (denied) this.denied++;
                 return;
             }
-            this.sketches = new Uint8Array(2 * REGISTERS);
-            for (const word of this.table) {
+            this.sketches = new Uint8Array(3 * REGISTERS);
+            for (const [i, word] of this.table.entries()) {
+                if (this.unprotectedSlots & (1 << i)) observe(this.sketches, 2 * REGISTERS, word);
                 observe(this.sketches, 0, word);
                 if (word & 1) observe(this.sketches, REGISTERS, word);
             }
             this.table = undefined;
             this.connections++;
+            if (unprotected) {
+                this.unprotected++;
+                observe(this.sketches, 2 * REGISTERS, hash);
+            }
             if (denied) this.denied++;
             observe(this.sketches, 0, hash);
             if (denied) observe(this.sketches, REGISTERS, hash);
         } else {
             const changed = observe(this.sketches!, 0, hash);
             const denialChanged = denied && observe(this.sketches!, REGISTERS, hash);
-            if (!changed && !denialChanged) return;
+            const unprotectedChanged = unprotected && observe(this.sketches!, 2 * REGISTERS, hash);
+            if (!changed && !denialChanged && !unprotectedChanged) return;
         }
         // Crossing the exact threshold or changing estimator must never reduce a displayed count.
         this.connections = Math.max(this.connections, estimate(this.sketches!, 0));
+        this.unprotected = Math.min(this.connections, Math.max(this.unprotected, estimate(this.sketches!, 2 * REGISTERS)));
         this.denied = Math.min(this.connections, Math.max(this.denied, estimate(this.sketches!, REGISTERS)));
     }
 }

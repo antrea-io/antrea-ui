@@ -24,6 +24,8 @@ const MIN_HEADING_PX = 10;
  * @attr heading - Text displayed in the card header. Omit for a bare card. A heading too wide for
  *   the card shrinks to fit, down to a floor, and only then breaks inside a word.
  * @slot - Card body content.
+ * @csspart card - Outer card container.
+ * @csspart header - Optional heading and divider.
  *
  * CSS tokens consumed:
  *   --antrea-color-bg-surface, --antrea-color-border,
@@ -122,8 +124,8 @@ export class AntreaCard extends LitElement {
 
     render() {
         return html`
-            <div class="card">
-                ${this.heading ? html`<div class="card-header">${this.heading}</div>` : ''}
+            <div class="card" part="card">
+                ${this.heading ? html`<div class="card-header" part="header">${this.heading}</div>` : ''}
                 <div class="card-body">
                     <slot></slot>
                 </div>

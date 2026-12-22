@@ -130,6 +130,11 @@ function sseResponse(chunks: string[], status = 200): Response {
     return new Response(stream, { status });
 }
 
+function clearButton(page: AntreaFlowVisibilityPage): HTMLElement {
+    return Array.from(page.shadowRoot!.querySelectorAll<HTMLElement>('.flow-controls antrea-button'))
+        .find(b => b.textContent?.trim() === 'Clear')!;
+}
+
 function flowEventChunk(flows: Flow[]): string {
     return `event: flow\ndata: ${JSON.stringify({ flows })}\n\n`;
 }
@@ -1567,6 +1572,16 @@ describe('AntreaFlowVisibilityPage — viewMode', () => {
 
         expect(page.shadowRoot!.querySelector('#graph-svg')).not.toBeNull();
         expect(page.shadowRoot!.querySelector('.page-title')!.textContent).toBe('Service Map');
+        expect(page.shadowRoot!.querySelector('.page-title + .status-row')?.textContent).toContain('0 connections');
+        const legend = page.shadowRoot!.querySelector('.map-legend')!;
+        expect(legend.textContent).toContain('Namespace with denied internal connections');
+        expect(legend.querySelectorAll('circle')).toHaveLength(2);
+        const colors = Array.from(legend.querySelectorAll('line'), line => line.getAttribute('style'));
+        expect(colors.slice(0, 3)).toEqual([
+            'stroke:var(--antrea-color-edge-allow, #3ebd93)',
+            'stroke:var(--antrea-color-edge-drop, #e45454)',
+            'stroke:var(--antrea-color-edge-default, #6a9fb5)',
+        ]);
     });
 
     test('reflects viewMode in the host viewmode attribute', async () => {
@@ -1740,7 +1755,7 @@ describe('Service Map plugin node cards', () => {
         await page.updateComplete;
         expect(page.shadowRoot!.querySelector('.node-card')!.textContent).toContain('Pods: 2');
         expect(page.shadowRoot!.querySelector('.node-card-name')!.textContent).toBe('client');
-        expect(page.shadowRoot!.querySelector('.node-card-kind')!.textContent).toBe('Workload');
+        expect(page.shadowRoot!.querySelector('.node-card-kind')!.textContent).toBe('Workload:');
         expect(page.shadowRoot!.activeElement).toBe(page.shadowRoot!.querySelector('.node-card button'));
     });
 
@@ -2226,7 +2241,7 @@ describe('Service Map plugin node cards', () => {
             'Workloads in hidden are not shown. Seeing them requires watch on flows or get on flows/identity in hidden.'],
         ['namespaced', 'undisclosed peer (default/client)', 'Endpoints in the cluster that you are not authorized to identify.'],
         ['namespaced', 'External', 'Addresses outside the cluster, which have no Kubernetes identity to show.'],
-        ['clusterWide', 'namespace dev', '1 internal connection, 0 denied, 200 B.'],
+        ['clusterWide', 'namespace dev', '1 internal connection, 0 denied, 1 unprotected, 200 B.'],
     ] as const)('the %s card of %s starts with %j', async (scope, name, first) => {
         const page = await mountMap(everyKind[scope].flows(), everyKind[scope].search);
         const root = page.shadowRoot!;
@@ -2283,7 +2298,7 @@ describe('Service Map plugin node cards', () => {
         open(root.querySelector('g.node-body[aria-label="Highlight edges of namespace solo"]')!);
         await page.updateComplete;
         expect(Array.from(root.querySelectorAll('.node-card .edge-details-rows > div'), row => row.textContent))
-            .toEqual(['1 internal connection, 0 denied, 200 B.', 'All traffic with other nodes', 'None.']);
+            .toEqual(['1 internal connection, 0 denied, 1 unprotected, 200 B.', 'All traffic with other nodes', 'None.']);
     });
 
     test('a folded Namespace explains its denial outline after reconnect in the tooltip and card', async () => {
@@ -2297,7 +2312,7 @@ describe('Service Map plugin node cards', () => {
         await page.updateComplete;
         const body = root.querySelector('g.node-body[aria-label="Highlight edges of namespace solo"]')!;
         body.dispatchEvent(new MouseEvent('mouseenter'));
-        const summary = '0 internal connections, 0 denied, 0 B. Denied earlier.';
+        const summary = '0 internal connections, 0 denied, 0 unprotected, 0 B. Denied earlier.';
         expect(root.querySelector('#graph-tooltip')!.textContent).toContain(summary);
         open(body);
         await page.updateComplete;
@@ -2972,7 +2987,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
 
     test('pause stops the stream and resume restarts it', async () => {
         const { page, fetchMock } = await mountWithTwoFlows();
-        const [, , pauseBtn] = page.shadowRoot!.querySelectorAll<HTMLElement>('.filter-actions antrea-button');
+        const pauseBtn = page.shadowRoot!.querySelector<HTMLElement>('.flow-controls antrea-button')!;
 
         pauseBtn.click();
         await page.updateComplete;
@@ -2992,9 +3007,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
     test('clear empties the flow list and resets counters', async () => {
         const { page } = await mountWithTwoFlows();
         expect(page.shadowRoot!.querySelectorAll('tbody tr')).toHaveLength(2);
-        const [, , , clearBtn] = page.shadowRoot!.querySelectorAll<HTMLElement>('.filter-actions antrea-button');
-
-        clearBtn.click();
+        clearButton(page).click();
         await page.updateComplete;
 
         expect(page.shadowRoot!.querySelectorAll('tbody tr')).toHaveLength(0);
@@ -3030,9 +3043,6 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
         }
 
         const rows = (page: AntreaFlowVisibilityPage) => page.shadowRoot!.querySelectorAll('tbody tr');
-        const clearButton = (page: AntreaFlowVisibilityPage) =>
-            Array.from(page.shadowRoot!.querySelectorAll<HTMLElement>('antrea-button'))
-                .find(b => b.textContent?.trim() === 'Clear')!;
         const pagerText = (page: AntreaFlowVisibilityPage) =>
             page.shadowRoot!.querySelector('.flow-list-scroll + .connection-pages span')?.textContent;
         const pagerButton = (page: AntreaFlowVisibilityPage, label: string) =>
@@ -3132,11 +3142,11 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
                 controller.enqueue(new TextEncoder().encode(`event: dropped\ndata: ${JSON.stringify({ droppedCount })}\n\n`));
                 await vi.advanceTimersByTimeAsync(0);
                 await page.updateComplete;
-                return root.querySelector('.status-row .warn')?.textContent;
+                return root.querySelector('.flow-warnings .warn')?.textContent;
             }
             expect(await report(5)).toContain('5 flow records dropped');
             await click(page, clearButton(page));
-            expect(root.querySelector('.status-row .warn')).toBeNull();
+            expect(root.querySelector('.flow-warnings .warn')).toBeNull();
             expect(await report(6)).toContain('1 flow record dropped');
             await click(page, clearButton(page));
             expect(await report(8)).toContain('2 flow records dropped');
@@ -3152,11 +3162,11 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
             const root = page.shadowRoot!;
             expect(root.textContent).toContain('5 flow records dropped');
             if (cleared) await click(page, clearButton(page));
-            const pause = root.querySelectorAll<HTMLElement>('.filter-actions antrea-button')[2];
+            const pause = root.querySelector<HTMLElement>('.flow-controls antrea-button')!;
             await click(page, pause);
             await click(page, pause);
             await vi.advanceTimersByTimeAsync(0);
-            expect(root.querySelector('.status-row .warn')?.textContent).toBe(
+            expect(root.querySelector('.flow-warnings .warn')?.textContent).toBe(
                 cleared ? '2 flow records dropped by the source. Bytes and counts may be partial.' : undefined,
             );
         });
@@ -3186,8 +3196,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
             flow.stats.octetDeltaCount = 150;
             flow.reverseStats.octetDeltaCount = 0;
             await send([flow]);
-            const buttons = page.shadowRoot!.querySelectorAll<HTMLElement>('.filter-actions antrea-button');
-            buttons[2].click();
+            page.shadowRoot!.querySelector<HTMLElement>('.flow-controls antrea-button')!.click();
             await page.updateComplete;
             await vi.advanceTimersByTimeAsync(126_000);
             page.requestUpdate();
@@ -3300,9 +3309,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
             page.viewMode = 'map';
             await page.updateComplete;
 
-            const clear = Array.from(page.shadowRoot!.querySelectorAll<HTMLElement>('antrea-button'))
-                .find(b => b.textContent?.trim() === 'Clear')!;
-            await click(page, clear);
+            await click(page, clearButton(page));
             await send(flows);
             page.viewMode = 'list';
             await page.updateComplete;
@@ -4281,7 +4288,7 @@ describe('AntreaFlowVisibilityPage — the names the filter menus offer', () => 
     }
 
     async function click(page: AntreaFlowVisibilityPage, text: string): Promise<void> {
-        Array.from(page.shadowRoot!.querySelectorAll<HTMLElement>('.filter-actions antrea-button'))
+        Array.from(page.shadowRoot!.querySelectorAll<HTMLElement>('antrea-button'))
             .find(b => b.textContent!.trim() === text)!.click();
         await page.updateComplete;
         await settle(page);
@@ -5035,7 +5042,12 @@ describe('flowQuery', () => {
         expect(params.has('maxCount')).toBe(false);
         expect(page.shadowRoot!.querySelector('#flow-time-range')).toBeNull();
         expect(fetchMock.mock.calls.some(c => String(c[0]).endsWith('/api/v1/settings'))).toBe(false);
-        expect(page.shadowRoot!.querySelector('slot[name="controls"]')).not.toBeNull();
+        const root = page.shadowRoot!;
+        const controls = root.querySelector('.flow-controls')!;
+        expect(Array.from(controls.querySelectorAll('antrea-button'), b => b.textContent?.trim()))
+            .toEqual(['Pause', 'Clear']);
+        expect(controls.querySelector('slot[name="controls"]')?.previousElementSibling).toBe(clearButton(page));
+        expect(root.querySelector('.filter-actions')!.textContent).not.toContain('Clear');
     });
 
     test('a finite query is sent as given and ends without reconnecting', async () => {
@@ -5098,7 +5110,7 @@ describe('flowQuery', () => {
         const peerFilter = (page: AntreaFlowVisibilityPage, filter: FlowPeerFilter) =>
             (page as unknown as { _applyFilter(filter: FlowPeerFilter): void })._applyFilter(filter);
         const clickButton = async (page: AntreaFlowVisibilityPage, text: string) => {
-            Array.from(page.shadowRoot!.querySelectorAll<HTMLElement>('.filter-actions antrea-button'))
+            Array.from(page.shadowRoot!.querySelectorAll<HTMLElement>('antrea-button'))
                 .find(b => b.textContent!.trim() === text)!.click();
             await page.updateComplete;
             await vi.advanceTimersByTimeAsync(0);
@@ -5411,7 +5423,7 @@ describe('flow query state event', () => {
         ]));
         await setQuery(page, { follow: false });
         expect(seen.at(-1)).toMatchObject({ state: 'complete', truncated: false, evicted: false, droppedCount: 5 });
-        expect(page.shadowRoot!.querySelector('.status-row .warn')?.textContent).toBe('5 flow records dropped by the source. Bytes and counts may be partial.');
+        expect(page.shadowRoot!.querySelector('.flow-warnings .warn')?.textContent).toBe('5 flow records dropped by the source. Bytes and counts may be partial.');
     });
 
     test('reports and warns when the store evicted connections during a query', async () => {
@@ -5436,7 +5448,7 @@ describe('flow query state event', () => {
         await setQuery(page, { follow: true, requestId: 1 });
         await vi.advanceTimersByTimeAsync(1000);
         await page.updateComplete;
-        const status = page.shadowRoot!.querySelector('.status-row')!.textContent!;
+        const status = page.shadowRoot!.querySelector('.flow-warnings')!.textContent!;
         expect(status).toContain('Store limit reached, oldest entries evicted');
         expect(status).toContain('Bytes and counts may be partial.');
         expect(seen.some(d => d.evicted)).toBe(false);
@@ -5712,6 +5724,39 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         expect(node.getAttribute('transform')).toBe(`translate(${first.x},${first.y})`);
         expect(root.querySelector('.map-loading')).toBeNull();
         expect(root.querySelector<HTMLButtonElement>('[aria-label="Fit to view"]')!.disabled).toBe(false);
+    });
+
+    test.each([false, true])('eviction exposing a long IPv6 address separates a peer and its neighbour (peer pinned: %s)', async pinned => {
+        const { page, state } = await mountMap();
+        const peerFlow = (dstIP: string) => makeFlow({
+            dstIP, dstNs: '', dstPod: '', dstDisclosure: EndpointDisclosure.Flow,
+        });
+        const remaining = peerFlow('2001:0db8:1234:5678:9abc:def0:1234:5678');
+        await update(page, state, [remaining, peerFlow('10.0.0.3')]);
+        const simulation = state._simulation.stop().alpha(0);
+        const client = simulation.nodes().find(n => n.id === 'default/client')!;
+        const peer = simulation.nodes().find(n => n.id.startsWith('undisclosed-peer:')) as D3Node;
+        client.x = client.y = peer.y = 100;
+        peer.x = 220;
+        simulation.on('end')!.call(simulation);
+        if (pinned) {
+            peer.userPinned = true;
+            peer.fx = peer.x;
+            peer.fy = peer.y;
+        }
+        const fixed = pinned ? peer : client;
+        const position = [fixed.x, fixed.y];
+
+        await update(page, state, [remaining]);
+        const radius = Number(page.shadowRoot!.querySelector('.node-body circle')!.getAttribute('r'));
+        const halfWidth = Number(page.shadowRoot!.querySelector('.node-body rect')!.getAttribute('width')) / 2;
+        expect(radius + halfWidth).toBeGreaterThan(120);
+        expect(simulation.alpha()).toBeGreaterThan(simulation.alphaMin());
+        simulation.stop().tick(300);
+        simulation.on('end')!.call(simulation);
+        expect([fixed.x, fixed.y]).toEqual(position);
+        expect([peer.fx, peer.fy]).toEqual(pinned ? [220, 100] : [undefined, undefined]);
+        expect(peer.x! - client.x!).toBeGreaterThan(radius + halfWidth);
     });
 
     test('edge churn and resize retain node positions, SVG identity and zoom without reheating', async () => {
@@ -6042,6 +6087,24 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         await page.updateComplete;
         expect(root.querySelector('.edges path')!.getAttribute('marker-end')).toBe('url(#arrowhead-drop)');
         expect(root.querySelector('.edge-connection')!.textContent).toMatch(/0 connections\s*· 0 denied\s*\(denied earlier\)/);
+    });
+
+    test.each([
+        [NetworkPolicyRuleAction.Allow, true],
+        [NetworkPolicyRuleAction.Drop, true],
+        [NetworkPolicyRuleAction.Reject, true],
+        [NetworkPolicyRuleAction.NoAction, false],
+    ] as const)('reports protection for action %s alongside unprotected traffic without policy names', async (ingressAction, expected) => {
+        const { page, state } = await mountMap();
+        await update(page, state, [makeFlow({ ingressAction }), makeFlow({ dstPort: 443 })]);
+        const path = page.shadowRoot!.querySelector('.edges path')!;
+        const selected = vi.fn();
+        page.addEventListener('antrea-edge-selected', selected);
+        path.dispatchEvent(new MouseEvent('click'));
+        await page.updateComplete;
+        expect(selected.mock.calls[0][0].detail).toMatchObject({
+            protected: expected, ingressPolicyNames: [], egressPolicyNames: [],
+        });
     });
 
     test('a row shows withheld endpoints and policy while retaining the reported reject', async () => {
@@ -6492,7 +6555,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         _mapLayoutPending: boolean;
         _simulation: d3.Simulation<PositionedNode, undefined>;
         _graphRef: {
-            nodes: { id: string; kind: string; internal?: { connections: number; denied: number; bytes: number } }[];
+            nodes: { id: string; kind: string; internal?: { connections: number; denied: number; unprotected: number; bytes: number } }[];
             edges: { source: string; target: string; connectionCount: number; totalBytesForward: number; totalBytesReverse: number; protoPorts: Map<number, Set<number>>; ingressPolicyNames: Set<string> }[];
         };
         _toggleNamespace(ns: string): void;
@@ -7211,7 +7274,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
                 ingressAction: NetworkPolicyRuleAction.Reject }),
         ]);
         expect(state._graphRef.nodes).toHaveLength(1);
-        expect(state._graphRef.nodes[0].internal).toEqual({ connections: 2, denied: 1, bytes: 400, historicalDenial: true });
+        expect(state._graphRef.nodes[0].internal).toEqual({ connections: 2, denied: 1, unprotected: 1, bytes: 400, historicalDenial: true });
         expect(state._graphRef.edges).toHaveLength(0);
         expect(page.shadowRoot!.querySelector('.nodes')!.textContent).toContain('2 internal · 1 denied');
         const node = page.shadowRoot!.querySelector('.nodes .node')!;
@@ -7228,6 +7291,17 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         ]);
         expect(state._graphRef.nodes[0].internal).toMatchObject({ connections: 1, denied: 1 });
         expect(page.shadowRoot!.querySelector('.nodes')!.textContent).toContain('1 internal · 1 denied');
+    });
+
+    test('counts one internal connection once per verdict across repeated reports', async () => {
+        const peer = { srcNs: 'a', dstNs: 'a' };
+        const { page, state } = await aggregate([
+            makeFlow(peer),
+            makeFlow({ ...peer, ingressAction: NetworkPolicyRuleAction.Reject }),
+            makeFlow({ ...peer, ingressAction: NetworkPolicyRuleAction.Drop }),
+        ]);
+        expect(state._graphRef.nodes[0].internal).toMatchObject({ connections: 1, denied: 1, unprotected: 1 });
+        expect(page.shadowRoot!.querySelector('.node-detail')!.textContent).toBe('1 internal · 1 denied · 1 unprotected');
     });
 
     test('an open namespace tooltip follows live counters and closes when its node disappears', async () => {
@@ -7252,7 +7326,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(root.querySelector('.nodes .node')).toBe(node);
         expect(d3.select(node).on('mouseenter')).toBe(enter);
         expect(state._graphRef.nodes[0].internal!.bytes).toBe(3072);
-        expect(tooltip.textContent).toContain('1 internal connection, 0 denied, 3.0 KB');
+        expect(tooltip.textContent).toContain('1 internal connection, 0 denied, 1 unprotected, 3.0 KB');
         expect([tooltip.style.left, tooltip.style.top]).toEqual(['42px', '52px']);
         vi.spyOn(tooltip, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, innerHeight));
         node.querySelector('.node-body')!.dispatchEvent(new MouseEvent('mousemove', {
@@ -7262,7 +7336,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         store.upsertBatch([makeFlow({ srcNs: 'a', dstNs: 'a', srcIP: '10.0.0.9', ingressAction: NetworkPolicyRuleAction.Drop })]);
         state._entries = store.getAll();
         await page.updateComplete;
-        expect(tooltip.textContent).toContain('2 internal connections, 1 denied');
+        expect(tooltip.textContent).toContain('2 internal connections, 1 denied, 1 unprotected');
         vi.stubGlobal('innerWidth', 300);
         window.dispatchEvent(new Event('resize'));
         expect(tooltip.style.left).toBe('100px');
@@ -7280,7 +7354,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         const original = state._entries;
         state._entries = Array(10_000).fill(original[0]);
         await page.updateComplete;
-        expect(detail.textContent).toBe('10,000 internal · 10,000 denied');
+        expect(detail.textContent).toBe('10,000 internal · 10,000 denied · 0 unprotected');
         expect(detail.hasAttribute('textLength')).toBe(true);
         expect(Number(detail.getAttribute('x')) + Number(detail.getAttribute('textLength'))).toBeLessThan(width / 2);
         state._entries = original;
@@ -7299,7 +7373,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         const arrow = node.querySelector<SVGGElement>('.namespace-expand')!;
         arrow.focus();
         expect(arrow.getAttribute('aria-label')).toBe('Expand namespace a');
-        expect(arrow.getAttribute('aria-description')).toBe('1 internal · 0 denied');
+        expect(arrow.getAttribute('aria-description')).toBe('1 internal · 0 denied · 1 unprotected');
         const store = new FlowStore();
         store.upsertBatch([flow, makeFlow({ srcNs: 'a', dstNs: 'a', srcIP: '10.0.0.3' })]);
         state._entries = store.getAll();
@@ -7308,7 +7382,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(Array.from(node.children)).toEqual(children);
         expect(node.textContent).toContain('2 internal · 0 denied');
         expect(arrow.getAttribute('aria-label')).toBe('Expand namespace a');
-        expect(arrow.getAttribute('aria-description')).toBe('2 internal · 0 denied');
+        expect(arrow.getAttribute('aria-description')).toBe('2 internal · 0 denied · 2 unprotected');
         expect(root.activeElement).toBe(arrow);
     });
 
@@ -7502,16 +7576,15 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             expect(old.userPinned).toBe(true);
             page.viewMode = 'list';
             await page.updateComplete;
-            const buttons = root.querySelectorAll<HTMLElement>('.filter-actions antrea-button');
             if (action === 'filter') {
                 root.querySelector<HTMLButtonElement>('.multiselect-btn')!.click();
                 await page.updateComplete;
                 toggleOption(page, 'default');
                 await page.updateComplete;
-                buttons[0].click();
+                root.querySelector<HTMLElement>('.filter-actions antrea-button')!.click();
                 await vi.advanceTimersByTimeAsync(1000);
             } else {
-                buttons[3].click();
+                clearButton(page).click();
                 await page.updateComplete;
                 const store = new FlowStore();
                 store.upsertBatch([flow]);
@@ -7838,7 +7911,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         const arrow = body.parentElement!.querySelector('.namespace-expand')!;
         const tooltip = root.querySelector<HTMLElement>('#graph-tooltip')!;
         body.dispatchEvent(new MouseEvent('mouseenter'));
-        expect(tooltip.querySelector('.node-tooltip-body')!.textContent).toBe('0 internal connections, 0 denied, 0 B.');
+        expect(tooltip.querySelector('.node-tooltip-body')!.textContent).toBe('0 internal connections, 0 denied, 0 unprotected, 0 B.');
         expect(tooltip.style.opacity).toBe('1');
         body.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: arrow }));
         expect(tooltip.style.opacity).toBe('0');
@@ -7941,6 +8014,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(state._graphRef.nodes.map(n => n.kind).sort()).toEqual([
             'external', 'namespace', 'namespace', 'undisclosed', 'undisclosedNamespace',
         ]);
+        expect(page.shadowRoot!.querySelectorAll('.nodes .node-body circle')).toHaveLength(2);
         const redacted = Array.from(page.shadowRoot!.querySelectorAll<SVGGElement>('.nodes .node'))
             .find(el => (d3.select(el).datum() as { kind: string }).kind === 'undisclosedNamespace')!;
         redacted.dispatchEvent(new MouseEvent('click', { bubbles: true }));
