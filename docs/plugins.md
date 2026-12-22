@@ -1449,11 +1449,15 @@ including groups on edges hidden by the display limit.
 | `internal` | Both endpoints, for example within a folded Namespace | Both |
 
 Treat the entries as read-only. The host shares them with the map. Reopen
-the card to get an updated snapshot. Each entry can represent multiple
-connections. `entry.flow.k8s` has the displayed record's policy and rule
-fields, subject to the user's access. `entry.verdicts` keeps distinct
-ingress and egress verdict pairs for the entire connection key. A key can
-be reused, so earlier verdicts can belong to different endpoints.
+the card to get an updated snapshot. Extract what you need and avoid keeping
+`node.flowEntries` after `getItems` finishes. Holding on to the snapshot
+keeps old flow records in memory as the store replaces them.
+
+Each entry can represent multiple connections. `entry.flow.k8s` has the
+displayed record's policy and rule fields, subject to the user's access.
+`entry.verdicts` keeps distinct ingress and egress verdict pairs for the
+entire connection key. A key can be reused, so earlier verdicts can belong
+to different endpoints.
 
 This provider uses the SDK's policy enums to count incoming groups whose
 displayed record reports a drop by an Antrea NetworkPolicy.
