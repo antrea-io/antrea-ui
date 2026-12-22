@@ -36,6 +36,25 @@
 // (a peer dependency, types-only — nothing from it ends up in your plugin's bundle) so you don't
 // hand-roll the shape the host expects.
 
+// Mirror the flow enums here so plugins can use the values without loading the component
+// package and registering its custom elements again. flow-types.test.ts checks both mappings.
+/** NetworkPolicyType identifies the kind of policy reported in a flow. */
+export enum NetworkPolicyType {
+    Unspecified = 0,
+    K8s = 1,
+    ANP = 2,
+    ACNP = 3,
+    K8sCNP = 4,
+}
+
+/** NetworkPolicyRuleAction identifies the action taken by the matched rule. */
+export enum NetworkPolicyRuleAction {
+    NoAction = 0,
+    Allow = 1,
+    Drop = 2,
+    Reject = 3,
+}
+
 export type {
     EdgeSelection, EdgeExtraRenderer, FlowEntry, FlowVerdict, PolicyVerdict, FlowTableColumn, FlowTableColumnsProcessor,
 } from '@antrea/ui-components';
