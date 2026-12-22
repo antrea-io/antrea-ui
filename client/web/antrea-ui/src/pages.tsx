@@ -50,7 +50,7 @@ export function HomeRedirect({ pluginTabs = NO_PLUGIN_TABS }: { pluginTabs?: Lan
     // entry's link.
     const lastScope = scopeSearch(getLastScope(user));
     const { allowed: showOverview } = getOverviewAccess(pluginTabs, { summary, loaded });
-    if (showOverview && holdsOverviewResources(summary)) return <Navigate to={`/overview${lastScope}`} replace />;
+    if (holdsOverviewResources(summary)) return <Navigate to={`/overview${lastScope}`} replace />;
     if (canViewSummary(summary)) return <Navigate to="/summary" replace />;
     if (can(summary, GATE_TRACEFLOW_CREATE)) return <Navigate to="/traceflow" replace />;
     // holdsFlowsClusterWide is a rendering hint fed by the same RBAC the Flow Aggregator itself
