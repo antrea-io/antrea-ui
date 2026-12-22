@@ -28,7 +28,7 @@ import { AccessProvider } from './access';
 import { Provider, useSelector, useDispatch } from 'react-redux';
 import type { RootState } from './store';
 import { store, setSession, setAuthenticated } from './store';
-import type { PluginSidebarEntry, IncompatiblePlugin } from './plugins';
+import type { LandingPageTab, PluginSidebarEntry, IncompatiblePlugin } from './plugins';
 import { incompatiblePluginMessage } from './plugins';
 
 // How often to ping GET /auth/session while a tab is visible. The backend expires a session
@@ -64,7 +64,7 @@ function useSessionKeepalive(enabled: boolean) {
     }, [enabled, dispatch]);
 }
 
-function AuthShell({ pluginSidebarEntries }: { pluginSidebarEntries: PluginSidebarEntry[] }) {
+function AuthShell({ pluginSidebarEntries, landingPageTabs }: { pluginSidebarEntries: PluginSidebarEntry[]; landingPageTabs: LandingPageTab[] }) {
     const session = useSelector((state: RootState) => state.session);
     const dispatch = useDispatch();
     // A callback ref, not useRef: a keepalive 401 flips session back to 'anonymous' while
@@ -98,7 +98,7 @@ function AuthShell({ pluginSidebarEntries }: { pluginSidebarEntries: PluginSideb
 
     return (
         <>
-            <NavTab pluginSidebarEntries={pluginSidebarEntries} />
+            <NavTab pluginSidebarEntries={pluginSidebarEntries} landingPageTabs={landingPageTabs} />
             <main className="app-content">
                 <Outlet />
             </main>
@@ -148,7 +148,8 @@ function IncompatiblePluginBanners({ plugins }: { plugins: IncompatiblePlugin[] 
     );
 }
 
-function App({ pluginSidebarEntries = [], incompatiblePlugins = [] }: {
+function App({ pluginSidebarEntries = [], landingPageTabs = [], incompatiblePlugins = [] }: {
+    landingPageTabs?: LandingPageTab[];
     pluginSidebarEntries?: PluginSidebarEntry[];
     incompatiblePlugins?: IncompatiblePlugin[];
 }) {
@@ -171,7 +172,7 @@ function App({ pluginSidebarEntries = [], incompatiblePlugins = [] }: {
                 <div className="app-body">
                     <AppErrorProvider>
                         <AccessProvider>
-                            <AuthShell pluginSidebarEntries={pluginSidebarEntries} />
+                            <AuthShell pluginSidebarEntries={pluginSidebarEntries} landingPageTabs={landingPageTabs} />
                         </AccessProvider>
                         <AppErrorNotification />
                     </AppErrorProvider>

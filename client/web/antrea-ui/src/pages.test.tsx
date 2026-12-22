@@ -21,7 +21,7 @@ import { navigateTo, resetAccessSummary, SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT 
 import type { AccessSummary } from '@antrea/ui-components';
 import { setAuthenticated, setupStore } from './store';
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
-import { FlowsRedirect, FlowVisibilityPage, OverviewPage, PluginPage, SummaryPage, SupportBundlePage } from './pages';
+import { FlowsRedirect, FlowVisibilityPage, HomeRedirect, OverviewPage, PluginPage, SummaryPage, SupportBundlePage } from './pages';
 import { getLastScope } from './lastScope';
 import { pluginNamespaceScope } from './pluginScope';
 import type { LandingPageTab } from './plugins';
@@ -228,6 +228,7 @@ describe('OverviewPage', () => {
                     <MemoryRouter initialEntries={[opts.entry ?? '/overview']}>
                         <LocationProbe />
                         <Routes>
+                            <Route path="/" element={<HomeRedirect pluginTabs={opts.tabs} />} />
                             <Route path="/overview" element={<OverviewPage pluginTabs={opts.tabs} />} />
                         </Routes>
                     </MemoryRouter>
@@ -242,6 +243,17 @@ describe('OverviewPage', () => {
     const location = () => document.querySelector('[data-testid="location"]')?.textContent;
 
     describe('route guard', () => {
+        test.each(['/', '/overview', '/overview?tab=traffic-inventory', '/overview?tab=admin'])(
+            'shows only permitted plugin tabs without inventory access at %s', async entry => {
+                const admin = { id: 'admin', label: 'Admin', tag: 'admin-page', access: [{ clusterAdmin: true }] };
+                const reports = { id: 'reports', label: 'Reports', tag: 'reports-page' };
+                renderOverview({ summary: denied, entry, tabs: [admin, reports] });
+                await waitFor(() => expect(activeTab()).toBe('Reports'));
+                expect(tabLabels()).toEqual(['Reports']);
+                expect(document.querySelector('antrea-overview-page')).toBeNull();
+                expect(document.querySelector(reports.tag)).not.toBeNull();
+            });
+
         test('renders the permission panel, and never the page, for a user with nothing to see', async () => {
             renderOverview({ summary: denied });
             await waitFor(() => expect(document.querySelector('antrea-alert')).not.toBeNull());

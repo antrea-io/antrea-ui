@@ -46,11 +46,11 @@ async function main() {
     const router = createBrowserRouter([
         {
             path: "/",
-            element: <App pluginSidebarEntries={getPluginSidebarEntries()} incompatiblePlugins={getIncompatiblePlugins()} />,
+            element: <App landingPageTabs={landingPageTabs} pluginSidebarEntries={getPluginSidebarEntries()} incompatiblePlugins={getIncompatiblePlugins()} />,
             children: [
                 {
                     index: true,
-                    element: <HomeRedirect />,
+                    element: <HomeRedirect pluginTabs={landingPageTabs} />,
                 },
                 {
                     path: "overview",

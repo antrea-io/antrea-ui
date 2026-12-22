@@ -310,17 +310,17 @@ nothing, since a service can send an epoch and still ignore the scope, so the
 source must honor. The error code keeps its name, `flow_aggregator_too_old`,
 because it is part of the SSE error event.
 
-The Flow Visibility navigation entry and page are gated like the Overview
-page: from the cluster-scoped access summary alone, with no per-namespace review
-at login. The caller sees them if they hold `watch` on `flows` cluster-wide, may
-list namespaces, or are named in any RoleBinding (a non-empty
-`summary.namespaces`). This is a rendering hint, not an authorization decision,
-and it fails open: a summary that could not be fetched shows the page and lets FA
-answer. The price of the wider test is that a caller with a RoleBinding but no
-`flows` grant, `edit` in their Namespace say, sees the entry and gets FA's 403
-message on the page. The `/` redirect is narrower, and lands on Flow Visibility
-only for a caller who holds `flows` cluster-wide, so a caller who merely has a
-RoleBinding lands on Overview instead of a page that may be refused.
+Flow Visibility and the Inventory & Events tab use the cluster-scoped access
+summary, with no per-namespace review at login. The caller sees Flow Visibility
+if they hold `watch` on `flows` cluster-wide, may list namespaces, or are named
+in any RoleBinding (a non-empty `summary.namespaces`). This is a rendering
+hint, not an authorization decision, and it fails open: a summary that could
+not be fetched shows the page and lets FA answer. The price of the wider test
+is that a caller with a RoleBinding but no `flows` grant, `edit` in their
+Namespace say, sees the entry and gets FA's 403 message on the page. The `/`
+redirect is narrower, and lands on Flow Visibility only for a caller who holds
+`flows` cluster-wide, so a caller who merely has a RoleBinding lands on
+Overview instead of a page that may be refused.
 
 That question is answered from the access summary described in [What the
 frontend knows about your permissions](#what-the-frontend-knows-about-your-permissions),
@@ -373,7 +373,14 @@ after the list was loaded; for any other caller it says the Namespace is not in
 their list, so it may not exist or they may not have access. There is no note when
 the list is empty, not known, or cut.
 
-The Overview page uses the same picker and follows the same rules, with its own
+Overview is visible when the user can access Inventory & Events or any
+[plugin tab](plugins.md). Users without inventory access see only their
+permitted plugin tabs. If no tabs are available, the sidebar omits Overview
+and a direct visit shows a permission message. When no other built-in page
+takes priority, the home redirect opens Overview if any tab is available
+and Settings otherwise.
+
+Inventory & Events uses the same picker and follows the same rules, with its own
 verdict: it is *allowed* if the user may list any of the resources the page
 shows cluster-wide, *denied* if the rules are complete and deny every one of
 them, and *unknown* otherwise (the rules are incomplete, as with a webhook

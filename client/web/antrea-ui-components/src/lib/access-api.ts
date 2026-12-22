@@ -394,8 +394,8 @@ export const GATE_EVENTS_LIST = { group: '', resource: 'events', verb: 'list' };
 // old antrea-ui-admin-core) would otherwise send the user from a Summary page they can use to an
 // Overview with a single tile. This is the test for sending a user to the Overview first (see
 // HomeRedirect): it is evaluated cluster-scoped, so it only passes on a cluster-wide grant, and it
-// fails open like every can() gate. canViewOverview is what adds the Namespaces grant back, for
-// whether the page is worth offering at all.
+// fails open like every can() gate. canViewOverview adds the Namespaces grant back when deciding
+// whether to show Inventory & Events.
 export function holdsOverviewResources(s: AccessSummary | null): boolean {
     return can(s, GATE_PODS_LIST) || can(s, GATE_SERVICES_LIST) ||
         can(s, GATE_DEPLOYMENTS_LIST) || can(s, GATE_STATEFULSETS_LIST) || can(s, GATE_DAEMONSETS_LIST) ||
@@ -403,8 +403,8 @@ export function holdsOverviewResources(s: AccessSummary | null): boolean {
         can(s, GATE_ANTREA_NETWORKPOLICIES_LIST) || can(s, GATE_EVENTS_LIST);
 }
 
-// Whether the Overview is worth offering to this user at all, for the nav entry and the route
-// guard. Wider than holdsOverviewResources in two ways. A user with no cluster-wide grant but
+// Whether to show Inventory & Events. Plugin tabs can independently make Overview visible.
+// This check is wider than holdsOverviewResources in two ways. A user with no cluster-wide grant but
 // RoleBindings in specific namespaces (a non-empty summary.namespaces) gets the page, which
 // re-evaluates their access per selected namespace; that list is the RoleBinding-subject
 // heuristic, a superset of what the user can actually see - it ignores what each binding grants -

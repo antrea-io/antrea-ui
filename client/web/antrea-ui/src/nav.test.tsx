@@ -623,6 +623,42 @@ describe('NavTab — plugin permission gating', () => {
     const admin = (clusterAdmin: boolean) => ({ ...summaryAllowing(), clusterAdmin });
     const ADMIN_ONLY = [{ clusterAdmin: true }];
 
+    test('a visible Overview tab replaces links and hides nested entries without hiding sibling routes', () => {
+        const entries = [
+            { path: '/reports', label: 'Reports' },
+            { path: '/reports?view=all#top', label: 'All' },
+            { path: '/details', label: 'Details', parentPath: 'reports' },
+            { path: '/reports/audit', label: 'Audit' },
+        ];
+        const tab = { id: 'reports', label: 'Reports', tag: 'reports-page', path: 'reports' };
+        mockUseAccess.mockReturnValue({ summary: null, loaded: false });
+        const { rerender } = render(<NavTab pluginSidebarEntries={entries} landingPageTabs={[tab]} />, { wrapper: MemoryRouter });
+        expect(document.querySelector('a[href="/reports"]')).toBeNull();
+        expect(document.querySelector('a[href="/reports?view=all#top"]')).toBeNull();
+        expect(document.querySelector('a[href="/details"]')).toBeNull();
+        expect(document.querySelector('a[href="/reports/audit"]')).not.toBeNull();
+
+        mockUseAccess.mockReturnValue({ summary: admin(true), loaded: true });
+        rerender(<NavTab pluginSidebarEntries={entries} landingPageTabs={[tab]} />);
+        expect(document.querySelector('a[href="/reports"]')).toBeNull();
+        expect(document.querySelector('a[href="/reports?view=all#top"]')).toBeNull();
+        expect(document.querySelector('a[href="/details"]')).toBeNull();
+        expect(document.querySelector('a[href="/reports/audit"]')).not.toBeNull();
+    });
+
+    test.each([true, false])('keeps an allowed link only when the tab is inaccessible (tab gated: %s)', gated => {
+        const summary = { ...admin(false), namespaces: gated ? ['team-a'] : [] };
+        mockUseAccess.mockReturnValue({ summary: null, loaded: false });
+        const tab = { id: 'reports', label: 'Reports', tag: 'reports-page', path: '/reports', access: gated ? ADMIN_ONLY : [] };
+        const entries = [{ path: '/reports', label: 'Reports' }];
+        const { rerender } = render(<NavTab pluginSidebarEntries={entries} landingPageTabs={[tab]} />, { wrapper: MemoryRouter });
+        expect(document.querySelector('a[href="/reports"]')).toBeNull();
+        mockUseAccess.mockReturnValue({ summary, loaded: true });
+        rerender(<NavTab pluginSidebarEntries={entries} landingPageTabs={[tab]} />);
+        expect(document.querySelector('a[href="/overview"]')).not.toBeNull();
+        expect(Boolean(document.querySelector('a[href="/reports"]'))).toBe(gated);
+    });
+
     test('hides an entry whose requirement the user does not meet', () => {
         mockUseAccess.mockReturnValue({ summary: admin(false), loaded: true });
         render(<NavTab pluginSidebarEntries={[
