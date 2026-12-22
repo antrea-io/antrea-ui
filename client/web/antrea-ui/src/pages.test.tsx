@@ -21,7 +21,7 @@ import { navigateTo, resetAccessSummary, SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT 
 import type { AccessSummary } from '@antrea/ui-components';
 import { setAuthenticated, setupStore } from './store';
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
-import { FlowsRedirect, FlowVisibilityPage, OverviewPage, PluginPage, SummaryPage, SupportBundlePage } from './pages';
+import { FlowsRedirect, FlowVisibilityPage, HomeRedirect, OverviewPage, PluginPage, SummaryPage, SupportBundlePage } from './pages';
 import { getLastScope } from './lastScope';
 import { pluginNamespaceScope } from './pluginScope';
 import type { LandingPageTab } from './plugins';
@@ -196,10 +196,10 @@ describe('SupportBundlePage — route guard', () => {
 describe('OverviewPage', () => {
     // Defined once for the file: a custom element name cannot be registered twice.
     class PluginTabElement extends HTMLElement { locationSearch: string | undefined = undefined; }
-    customElements.define('antrea-test-security-tab', PluginTabElement);
+    customElements.define('antrea-test-reports-tab', PluginTabElement);
 
     const pluginTabs: LandingPageTab[] = [
-        { id: 'security', label: 'Security', tag: 'antrea-test-security-tab' },
+        { id: 'reports', label: 'Reports', tag: 'antrea-test-reports-tab' },
     ];
     const listPods = {
         apiGroups: [''], resources: ['pods'], verbs: ['list'],
@@ -228,6 +228,7 @@ describe('OverviewPage', () => {
                     <MemoryRouter initialEntries={[opts.entry ?? '/overview']}>
                         <LocationProbe />
                         <Routes>
+                            <Route path="/" element={<HomeRedirect pluginTabs={opts.tabs} />} />
                             <Route path="/overview" element={<OverviewPage pluginTabs={opts.tabs} />} />
                         </Routes>
                     </MemoryRouter>
@@ -242,6 +243,16 @@ describe('OverviewPage', () => {
     const location = () => document.querySelector('[data-testid="location"]')?.textContent;
 
     describe('route guard', () => {
+        test.each(['/', '/overview', '/overview?tab=traffic-inventory', '/overview?tab=admin'])(
+            'shows only permitted plugin tabs without inventory access at %s', async entry => {
+                const admin = { id: 'admin', label: 'Admin', tag: 'admin-page', access: [{ clusterAdmin: true }] };
+                renderOverview({ summary: denied, entry, tabs: [admin, ...pluginTabs] });
+                await waitFor(() => expect(activeTab()).toBe('Reports'));
+                expect(tabLabels()).toEqual(['Reports']);
+                expect(document.querySelector('antrea-overview-page')).toBeNull();
+                expect(document.querySelector('antrea-test-reports-tab')).not.toBeNull();
+            });
+
         test('renders the permission panel, and never the page, for a user with nothing to see', async () => {
             renderOverview({ summary: denied });
             await waitFor(() => expect(document.querySelector('antrea-alert')).not.toBeNull());
@@ -305,21 +316,21 @@ describe('OverviewPage', () => {
 
         test('lists a plugin tab after the built-in one', async () => {
             renderOverview({ tabs: pluginTabs });
-            await waitFor(() => expect(tabLabels()).toEqual(['Inventory & Events', 'Security']));
+            await waitFor(() => expect(tabLabels()).toEqual(['Inventory & Events', 'Reports']));
         });
 
         test('selects a tab through ?tab=, mounting the plugin tab\'s element instead of the built-in page', async () => {
-            renderOverview({ tabs: pluginTabs, entry: '/overview?tab=security' });
-            await waitFor(() => expect(document.querySelector('antrea-test-security-tab')).not.toBeNull());
-            expect(activeTab()).toBe('Security');
+            renderOverview({ tabs: pluginTabs, entry: '/overview?tab=reports' });
+            await waitFor(() => expect(document.querySelector('antrea-test-reports-tab')).not.toBeNull());
+            expect(activeTab()).toBe('Reports');
             expect(document.querySelector('antrea-overview-page')).toBeNull();
         });
 
         test('hands the plugin tab the query string, as it does the built-in page', async () => {
-            renderOverview({ tabs: pluginTabs, entry: '/overview?tab=security&namespace=ns-a' });
-            await waitFor(() => expect(document.querySelector('antrea-test-security-tab')).not.toBeNull());
-            const el = document.querySelector('antrea-test-security-tab') as PluginTabElement;
-            expect(el.locationSearch).toBe('?tab=security&namespace=ns-a');
+            renderOverview({ tabs: pluginTabs, entry: '/overview?tab=reports&namespace=ns-a' });
+            await waitFor(() => expect(document.querySelector('antrea-test-reports-tab')).not.toBeNull());
+            const el = document.querySelector('antrea-test-reports-tab') as PluginTabElement;
+            expect(el.locationSearch).toBe('?tab=reports&namespace=ns-a');
         });
 
         test.each([
@@ -368,7 +379,7 @@ describe('OverviewPage', () => {
             renderOverview({ tabs: pluginTabs, entry: '/overview?tab=nope' });
             await waitFor(() => expect(document.querySelector('antrea-overview-page')).not.toBeNull());
             expect(activeTab()).toBe('Inventory & Events');
-            expect(document.querySelector('antrea-test-security-tab')).toBeNull();
+            expect(document.querySelector('antrea-test-reports-tab')).toBeNull();
         });
 
         test('clicking a tab records it in the URL, and the built-in tab clears it', async () => {
@@ -378,8 +389,8 @@ describe('OverviewPage', () => {
             await act(async () => {
                 (document.querySelectorAll('.tab-bar-item')[1] as HTMLElement).click();
             });
-            await waitFor(() => expect(location()).toBe('/overview?tab=security'));
-            expect(document.querySelector('antrea-test-security-tab')).not.toBeNull();
+            await waitFor(() => expect(location()).toBe('/overview?tab=reports'));
+            expect(document.querySelector('antrea-test-reports-tab')).not.toBeNull();
 
             await act(async () => {
                 (document.querySelectorAll('.tab-bar-item')[0] as HTMLElement).click();
@@ -397,14 +408,14 @@ describe('OverviewPage', () => {
 
         test('a tab the user does not meet is left out, and ?tab= naming it falls back to the built-in tab', async () => {
             renderOverview({ tabs: gatedTabs, entry: '/overview?tab=admin' });
-            await waitFor(() => expect(tabLabels()).toEqual(['Inventory & Events', 'Security']));
+            await waitFor(() => expect(tabLabels()).toEqual(['Inventory & Events', 'Reports']));
             expect(activeTab()).toBe('Inventory & Events');
             expect(document.querySelector('antrea-test-admin-tab')).toBeNull();
         });
 
         test('a tab the user meets is listed', async () => {
             renderOverview({ tabs: gatedTabs, summary: { ...granted, clusterAdmin: true }, entry: '/overview?tab=admin' });
-            await waitFor(() => expect(tabLabels()).toEqual(['Inventory & Events', 'Security', 'Admin']));
+            await waitFor(() => expect(tabLabels()).toEqual(['Inventory & Events', 'Reports', 'Admin']));
             expect(activeTab()).toBe('Admin');
         });
     });
@@ -452,7 +463,7 @@ describe('OverviewPage', () => {
             await act(async () => {
                 (document.querySelectorAll('.tab-bar-item')[1] as HTMLElement).click();
             });
-            await waitFor(() => expect(location()).toBe('/overview?namespace=ns-a&tab=security'));
+            await waitFor(() => expect(location()).toBe('/overview?namespace=ns-a&tab=reports'));
 
             await act(async () => {
                 (document.querySelectorAll('.tab-bar-item')[0] as HTMLElement).click();
@@ -465,11 +476,11 @@ describe('OverviewPage', () => {
     // shell logs the user out the way it does for the built-in pages.
     test('a plugin tab\'s element can end the session', async () => {
         vi.mocked(navigateTo).mockClear();
-        const store = renderOverview({ tabs: pluginTabs, entry: '/overview?tab=security' });
-        await waitFor(() => expect(document.querySelector('antrea-test-security-tab')).not.toBeNull());
+        const store = renderOverview({ tabs: pluginTabs, entry: '/overview?tab=reports' });
+        await waitFor(() => expect(document.querySelector('antrea-test-reports-tab')).not.toBeNull());
 
         await act(async () => {
-            document.querySelector('antrea-test-security-tab')!
+            document.querySelector('antrea-test-reports-tab')!
                 .dispatchEvent(new CustomEvent('antrea-session-expired'));
         });
 

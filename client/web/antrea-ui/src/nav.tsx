@@ -19,7 +19,7 @@ import { useLocation } from 'react-router';
 import { Link, parsePath } from 'react-router';
 import '@antrea/ui-components';
 import { allowsPluginItem, can, canViewSummary, canViewFlows, canViewOverview, GATE_TRACEFLOW_CREATE, GATE_SUPPORTBUNDLE_LIST } from '@antrea/ui-components';
-import type { PluginSidebarEntry } from './plugins';
+import type { LandingPageTab, PluginSidebarEntry } from './plugins';
 import { useAccess, useScopeUser } from './access';
 import { getLastScope, scopeSearch, subscribeLastScope } from './lastScope';
 
@@ -134,7 +134,10 @@ function renderPluginNavItem(entry: PluginSidebarEntry, pathname: string, scopeF
     );
 }
 
-export default function NavTab({ pluginSidebarEntries: allPluginSidebarEntries }: { pluginSidebarEntries: PluginSidebarEntry[] }) {
+export default function NavTab({ pluginSidebarEntries: allPluginSidebarEntries, landingPageTabs = [] }: {
+    pluginSidebarEntries: PluginSidebarEntry[];
+    landingPageTabs?: LandingPageTab[];
+}) {
     const { pathname, search } = useLocation();
     const user = useScopeUser();
     // Subscribed: a page sets it after the navigation has rendered, when it takes a scope from its URL.
@@ -143,7 +146,8 @@ export default function NavTab({ pluginSidebarEntries: allPluginSidebarEntries }
 
     // While the access summary hasn't loaded yet, render no core items: entries popping in once
     // loaded reads better than entries vanishing if the answer turns out to restrict something.
-    const showOverview = loaded && canViewOverview(summary);
+    const visibleTabs = loaded ? landingPageTabs.filter(tab => allowsPluginItem({ summary, loaded }, tab.access)) : [];
+    const showOverview = loaded && (canViewOverview(summary) || visibleTabs.length > 0);
     const showSummary = loaded && canViewSummary(summary);
     const showTraceflow = loaded && can(summary, GATE_TRACEFLOW_CREATE);
     const showFlows = loaded && canViewFlows(summary);
@@ -152,7 +156,11 @@ export default function NavTab({ pluginSidebarEntries: allPluginSidebarEntries }
     // Entries gated by `requires` (see plugins.ts) drop out for users who don't meet it. A hidden
     // top-level plugin entry takes the entries nested under it along, unlike a gated built-in
     // page below, whose children move to top level: a plugin's children are its own sub-pages.
-    const visibleEntries = allPluginSidebarEntries.filter((entry) => allowsPluginItem({ summary, loaded }, entry.access));
+    // Defer matching links until we know which tabs will replace them.
+    const tabs = loaded ? visibleTabs : landingPageTabs;
+    const tabPaths = new Set(tabs.flatMap(tab => tab.path ? [stripLeadingSlash(tab.path)] : []));
+    const visibleEntries = allPluginSidebarEntries.filter(entry =>
+        allowsPluginItem({ summary, loaded }, entry.access) && !tabPaths.has(stripLeadingSlash(parsePath(entry.path).pathname ?? '')));
     const visiblePaths = new Set(visibleEntries.map((entry) => stripLeadingSlash(entry.path)));
     const pluginParents = new Set(allPluginSidebarEntries.filter((entry) => !entry.parentPath).map((entry) => stripLeadingSlash(entry.path)));
     const pluginSidebarEntries = visibleEntries.filter((entry) =>

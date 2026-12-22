@@ -483,7 +483,9 @@ it:
   remote entry is not.
 - `federation.routes` must be non-empty — a remote with nothing to mount is
   meaningless on its own.
-- Each route needs `path`, `sidebarLabel`, and `exposedModule`.
+- Each route needs `path`, `sidebarLabel`, and `exposedModule`. The Angular
+  host uses `sidebarLabel` for the route's sidebar link. It hides that link
+  for users who can see an Overview tab registered with the same `path`.
 - `requires`, if set, must be `{clusterAdmin?, namespaceScope?, resources?}`
   (see [Permission gating](#permission-gating)). `resources` is a non-empty
   array of queries or an object with exactly one of `allOf` and `anyOf`
@@ -1212,8 +1214,10 @@ The host applies `requires` as follows:
 - **Routes.** A user who doesn't meet a route's requirement gets the host's
   "You do not have permission to view this page." panel instead of the page.
   The Angular host also skips loading the route's federation remote.
-- **Overview tabs.** A tab the user doesn't meet is left out. A `?tab=`
-  that names it falls back to the built-in tab.
+- **Overview tabs.** Overview appears if the user can see at least one tab.
+  Access to Inventory & Events is independent of plugin tab permissions.
+  A missing, unknown or inaccessible `?tab=` selects the first visible tab,
+  starting with Inventory & Events and then plugins in registration order.
 - **Node card providers.** A provider the user doesn't meet is left out, so
   cards show no rows from it. Every node's card still opens with the map's own
   rows. Set `namespaceScope: true` for a provider that loads rows per Namespace.
@@ -1221,8 +1225,9 @@ The host applies `requires` as follows:
   when they lack the declared permissions cluster-wide. The provider must
   handle a 403 for the selected Namespace. Without the flag, the host checks
   the provider's `resources` cluster-wide.
-- **Before the access summary loads**, gated items stay hidden, so an
-  admin-only entry never flashes for other users.
+- **Before the access summary loads**, gated items stay hidden. The sidebar
+  also waits to show links to routes registered as Overview tabs until the
+  host knows which tabs the user can see.
 - **Malformed `requires`.** A malformed `requires` is logged, and the item
   is hidden.
 - **Failed fetch.** If the summary fetch fails, gated items are shown, the
@@ -1323,6 +1328,12 @@ drops invalid tabs, including those whose `path` matches no registered route.
 The tab's `path` must match the registered route path exactly, except that the
 leading slash is optional. Do not append a query string or fragment.
 
+When a user can see a tab registered by `path`, the host hides sidebar links
+to that route, including links with a query string or fragment. Children of
+a hidden plugin entry stay hidden. If the user cannot see the tab, the usual
+sidebar access rules apply. Direct links still use the route's own access
+requirements. Registering a tab by `tag` leaves sidebar links unchanged.
+
 If you use `path`, set `compatibleAntreaUI` to a range that excludes releases
 before support for path-based tabs. Older hosts expect a `tag` and cannot
 render a tab registered by `path`.
@@ -1330,8 +1341,8 @@ render a tab registered by `path`.
 `registerLandingPageTab`'s `id` must be neither `traffic-inventory` (the
 built-in tab) nor an id another plugin already claimed; the host drops (and
 logs) whichever registration loses the race, as it does for a colliding
-route. The tab is part of the `/overview` route, so it is only reachable by a
-user the Overview page itself is visible to. The route's `namespace` query
+route. A user who can see the tab can open `/overview?tab=<id>` even without
+access to Inventory & Events. The route's `namespace` query
 parameter is the page's Namespace scope (`?namespace=<name>`, or
 `?namespace=_all`): it is kept when the user switches tabs, and a tab must not
 use `namespace` for anything else.

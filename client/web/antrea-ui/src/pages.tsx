@@ -42,7 +42,7 @@ import type { RootState } from './store';
 // summary.namespaces heuristic) may have a working Summary, Traceflow or Flows grant and no
 // access to anything the Overview lists, so that case ranks after those: still before Settings,
 // since the page may have something for them, which they can find by picking a namespace.
-export function HomeRedirect() {
+export function HomeRedirect({ pluginTabs = NO_PLUGIN_TABS }: { pluginTabs?: LandingPageTab[] }) {
     const { summary, loaded } = useAccess();
     const user = useScopeUser();
     if (!loaded) return null;
@@ -61,7 +61,9 @@ export function HomeRedirect() {
         return <Navigate to={`/flows/list${lastScope}`} replace />;
     }
     if (can(summary, GATE_SUPPORTBUNDLE_LIST)) return <Navigate to="/supportbundle" replace />;
-    if (canViewOverview(summary)) return <Navigate to={`/overview${lastScope}`} replace />;
+    if (canViewOverview(summary) || pluginTabs.some(tab => allowsPluginItem({ summary, loaded }, tab.access))) {
+        return <Navigate to={`/overview${lastScope}`} replace />;
+    }
     // A user permitted none of these lands on Settings, which needs no permission at all - the
     // floor everyone can reach.
     return <Navigate to="/settings" replace />;
@@ -116,7 +118,6 @@ function useLitPage(navigation?: PluginScopeNavigation) {
     return { ref };
 }
 
-interface OverviewTab { id: string; label: string; tag?: string; }
 const NO_PLUGIN_TABS: LandingPageTab[] = [];
 
 // The query string of a tab: its own `tab`, and the Namespace scope the page has, which belongs to
@@ -142,27 +143,22 @@ export function OverviewPage({ pluginTabs = NO_PLUGIN_TABS }: { pluginTabs?: Lan
         ? sessionIdentity({ mode: sessionInfo.mode, username: sessionInfo.username }).name
         : undefined;
 
-    // A tab gated by `requires` (see plugins.ts) is left out for users who don't meet it; a ?tab=
-    // naming it then falls back to the built-in tab, like an unknown id.
-    const tabs: OverviewTab[] = [
-        { id: BUILTIN_LANDING_PAGE_TAB_ID, label: 'Inventory & Events' },
-        ...pluginTabs.filter(tab => allowsPluginItem({ summary, loaded }, tab.access)),
-    ];
+    // Missing or inaccessible tab ids select the first visible tab.
+    const tabs = pluginTabs.filter(tab => allowsPluginItem({ summary, loaded }, tab.access));
+    if (canViewOverview(summary)) tabs.unshift({ id: BUILTIN_LANDING_PAGE_TAB_ID, label: 'Inventory & Events', tag: 'antrea-overview-page' });
     const activeTab = tabs.find(t => t.id === searchParams.get('tab')) ?? tabs[0];
     // A plugin tab that renders the Namespace picker without its own `resources` gets the ones its
     // `requires` declares, as a route does. The built-in tab declares none.
-    const activePluginTab = pluginTabs.find(t => t.id === activeTab.id);
-    const { ref } = useNamespaceScope(declaredScopeResources(activePluginTab?.access));
+    const { ref } = useNamespaceScope(declaredScopeResources(activeTab?.access));
 
     return (
-        <RequirePermission allowed={canViewOverview(summary)} loaded={loaded}>
-            <div className="page-layout">
+        <RequirePermission allowed={Boolean(activeTab)} loaded={loaded}>
+            {activeTab && <div className="page-layout">
                 {/* page-header, not bare: the tiles below sit in the Lit page's <main>, which
                     pads its content, and every other page renders its title there too. */}
                 <div className="page-header">
                     <p className="page-title">{welcomeName ? `Welcome, ${welcomeName}` : 'Welcome'}</p>
-                    {/* Shown even with only the built-in tab: it names what's below, and keeps the
-                        layout stable whether or not a plugin has registered tabs. */}
+                    {/* Keep the tab bar even when only one tab is visible. */}
                     <div className="tab-bar">
                         {tabs.map(tab => (
                             <button
@@ -176,10 +172,8 @@ export function OverviewPage({ pluginTabs = NO_PLUGIN_TABS }: { pluginTabs?: Lan
                         ))}
                     </div>
                 </div>
-                {activeTab.id === BUILTIN_LANDING_PAGE_TAB_ID
-                    ? <antrea-overview-page ref={ref} />
-                    : React.createElement(activeTab.tag as string, { ref })}
-            </div>
+                {React.createElement(activeTab.tag, { ref })}
+            </div>}
         </RequirePermission>
     );
 }

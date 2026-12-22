@@ -134,7 +134,7 @@ export type LandingPageTab = {
     id: string;
     label: string;
     // Leaves the tab out for users who don't meet it; a ?tab= naming it falls back to the
-    // built-in tab. A tab named by `path` also inherits the `requires` of that route.
+    // first visible tab. A tab named by `path` also inherits the `requires` of that route.
     requires?: PluginAccessRequirement;
 } & (
     // The custom element the plugin's entry module registers via customElements.define(...); the
@@ -185,7 +185,8 @@ export function registerRoute(route: PluginRoute): void {
     host().registerRoute(route);
 }
 
-/** Adds a sidebar entry linking to `entry.path`. */
+/** Adds a sidebar entry linking to `entry.path`. The host hides the link when the user can
+ * see an Overview tab registered for the same pathname, ignoring query strings and fragments. */
 export function registerSidebarEntry(entry: PluginSidebarEntry): void {
     host().registerSidebarEntry(entry);
 }
@@ -208,7 +209,8 @@ export function registerFlowTableColumnsProcessor(fn: FlowTableColumnsProcessor)
 }
 
 /** Adds a tab to the Overview landing page, rendering the custom element named by `tab.tag`, or
- * by the route at `tab.path`, when selected. */
+ * by the route at `tab.path`, when selected. A visible tab makes Overview available even when
+ * Inventory & Events is hidden. A visible path-based tab hides sidebar links to that route. */
 export function registerLandingPageTab(tab: LandingPageTab): void {
     host().registerLandingPageTab(tab);
 }

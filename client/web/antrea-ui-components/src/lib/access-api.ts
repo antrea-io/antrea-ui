@@ -403,8 +403,8 @@ export function holdsOverviewResources(s: AccessSummary | null): boolean {
         can(s, GATE_ANTREA_NETWORKPOLICIES_LIST) || can(s, GATE_EVENTS_LIST);
 }
 
-// Whether the Overview is worth offering to this user at all, for the nav entry and the route
-// guard. Wider than holdsOverviewResources in two ways. A user with no cluster-wide grant but
+// Whether to show Inventory & Events. Plugin tabs can independently make Overview visible.
+// This check is wider than holdsOverviewResources in two ways. A user with no cluster-wide grant but
 // RoleBindings in specific namespaces (a non-empty summary.namespaces) gets the page, which
 // re-evaluates their access per selected namespace; that list is the RoleBinding-subject
 // heuristic, a superset of what the user can actually see - it ignores what each binding grants -
