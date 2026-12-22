@@ -483,9 +483,7 @@ it:
   remote entry is not.
 - `federation.routes` must be non-empty — a remote with nothing to mount is
   meaningless on its own.
-- Each route needs `path`, `sidebarLabel`, and `exposedModule`. The Angular
-  host uses `sidebarLabel` for the route's sidebar link. It hides that link
-  for users who can see an Overview tab registered with the same `path`.
+- Each route needs `path`, `sidebarLabel`, and `exposedModule`.
 - `requires`, if set, must be `{clusterAdmin?, namespaceScope?, resources?}`
   (see [Permission gating](#permission-gating)). `resources` is a non-empty
   array of queries or an object with exactly one of `allOf` and `anyOf`
@@ -1054,7 +1052,7 @@ rule below and supplies the `resources` that a picker without its own uses.
 If the tab omits scoped resources, the picker uses the scoped resources of
 the route named by `path`, if any.
 Unless `clusterAdmin: true` limits visibility to admins, the host applies the
-same availability rule as for Overview and Flow Visibility, from
+same availability rule as for Inventory & Events and Flow Visibility, from
 the cluster-scoped access summary alone (no per-Namespace check):
 
 - The page is denied only when `resources` (a plain array or `anyOf`) is set and

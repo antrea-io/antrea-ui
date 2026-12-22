@@ -515,7 +515,7 @@ describe('NavTab — permission gating', () => {
 
     test('the Overview link keeps the scope in the page\'s URL, and only the scope', () => {
         render(
-            <MemoryRouter initialEntries={['/overview?namespace=ns-a&tab=reports']}>
+            <MemoryRouter initialEntries={['/overview?namespace=ns-a&tab=security']}>
                 <NavTab pluginSidebarEntries={[]} />
             </MemoryRouter>
         );

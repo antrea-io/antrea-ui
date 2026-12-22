@@ -312,15 +312,15 @@ because it is part of the SSE error event.
 
 Flow Visibility and the Inventory & Events tab use the cluster-scoped access
 summary, with no per-namespace review at login. The caller sees Flow Visibility
-if they hold `watch` on `flows` cluster-wide, may
-list namespaces, or are named in any RoleBinding (a non-empty
-`summary.namespaces`). This is a rendering hint, not an authorization decision,
-and it fails open: a summary that could not be fetched shows the page and lets FA
-answer. The price of the wider test is that a caller with a RoleBinding but no
-`flows` grant, `edit` in their Namespace say, sees the entry and gets FA's 403
-message on the page. The `/` redirect is narrower, and lands on Flow Visibility
-only for a caller who holds `flows` cluster-wide, so a caller who merely has a
-RoleBinding lands on Overview instead of a page that may be refused.
+if they hold `watch` on `flows` cluster-wide, may list namespaces, or are named
+in any RoleBinding (a non-empty `summary.namespaces`). This is a rendering
+hint, not an authorization decision, and it fails open: a summary that could
+not be fetched shows the page and lets FA answer. The price of the wider test
+is that a caller with a RoleBinding but no `flows` grant, `edit` in their
+Namespace say, sees the entry and gets FA's 403 message on the page. The `/`
+redirect is narrower, and lands on Flow Visibility only for a caller who holds
+`flows` cluster-wide, so a caller who merely has a RoleBinding lands on
+Overview instead of a page that may be refused.
 
 That question is answered from the access summary described in [What the
 frontend knows about your permissions](#what-the-frontend-knows-about-your-permissions),

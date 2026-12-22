@@ -18,7 +18,7 @@ import React, { useRef, useCallback, useEffect, useMemo, useState } from 'react'
 import { useSelector } from 'react-redux';
 import '@antrea/ui-components';
 import {
-    can, canViewSummary, canViewOverview, holdsOverviewResources, canViewFlows, holdsFlowsClusterWide,
+    can, canViewSummary, holdsOverviewResources, canViewFlows, holdsFlowsClusterWide,
     sessionIdentity, apiFetchAppSettings, GATE_TRACEFLOW_CREATE, GATE_SUPPORTBUNDLE_LIST, SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT,
 } from '@antrea/ui-components';
 import { allowsPluginItem, isNamespaceAware } from '@antrea/ui-components';
@@ -28,7 +28,7 @@ import { getLastScope, scopeSearch, setLastScope } from './lastScope';
 import { useLogout } from './logout';
 import { bindPluginScope } from './pluginScope';
 import type { PluginScopeNavigation } from './pluginScope';
-import { BUILTIN_LANDING_PAGE_TAB_ID, getEdgeExtraRenderers, getFlowTableColumnsProcessors, nodeCardRegistry } from './plugins';
+import { BUILTIN_LANDING_PAGE_TAB_ID, getEdgeExtraRenderers, getFlowTableColumnsProcessors, getOverviewAccess, nodeCardRegistry } from './plugins';
 import { useAccess, useScopeUser } from './access';
 import type { LandingPageTab } from './plugins';
 import type { RootState } from './store';
@@ -49,21 +49,20 @@ export function HomeRedirect({ pluginTabs = NO_PLUGIN_TABS }: { pluginTabs?: Lan
     // The last scope chosen goes with the redirect to a Namespace-aware page, like a navigation
     // entry's link.
     const lastScope = scopeSearch(getLastScope(user));
-    if (holdsOverviewResources(summary)) return <Navigate to={`/overview${lastScope}`} replace />;
+    const { allowed: showOverview } = getOverviewAccess(pluginTabs, { summary, loaded });
+    if (showOverview && holdsOverviewResources(summary)) return <Navigate to={`/overview${lastScope}`} replace />;
     if (canViewSummary(summary)) return <Navigate to="/summary" replace />;
     if (can(summary, GATE_TRACEFLOW_CREATE)) return <Navigate to="/traceflow" replace />;
     // holdsFlowsClusterWide is a rendering hint fed by the same RBAC the Flow Aggregator itself
     // checks (see access-api.ts), not a stand-in for its authorization decision - it can only ever
     // agree with FA's own answer or be more conservative, never grant a stream FA would refuse.
     // Only the cluster-wide holder lands here: canViewFlows is wider, and a user who merely has a
-    // RoleBinding may be refused by FA, so that case falls through to canViewOverview.
+    // RoleBinding may be refused by FA, so that case falls through to the Overview fallback.
     if (holdsFlowsClusterWide(summary)) {
         return <Navigate to={`/flows/list${lastScope}`} replace />;
     }
     if (can(summary, GATE_SUPPORTBUNDLE_LIST)) return <Navigate to="/supportbundle" replace />;
-    if (canViewOverview(summary) || pluginTabs.some(tab => allowsPluginItem({ summary, loaded }, tab.access))) {
-        return <Navigate to={`/overview${lastScope}`} replace />;
-    }
+    if (showOverview) return <Navigate to={`/overview${lastScope}`} replace />;
     // A user permitted none of these lands on Settings, which needs no permission at all - the
     // floor everyone can reach.
     return <Navigate to="/settings" replace />;
@@ -144,21 +143,21 @@ export function OverviewPage({ pluginTabs = NO_PLUGIN_TABS }: { pluginTabs?: Lan
         : undefined;
 
     // Missing or inaccessible tab ids select the first visible tab.
-    const tabs = pluginTabs.filter(tab => allowsPluginItem({ summary, loaded }, tab.access));
-    if (canViewOverview(summary)) tabs.unshift({ id: BUILTIN_LANDING_PAGE_TAB_ID, label: 'Inventory & Events', tag: 'antrea-overview-page' });
+    const { tabs, allowed } = getOverviewAccess(pluginTabs, { summary, loaded });
     const activeTab = tabs.find(t => t.id === searchParams.get('tab')) ?? tabs[0];
     // A plugin tab that renders the Namespace picker without its own `resources` gets the ones its
     // `requires` declares, as a route does. The built-in tab declares none.
     const { ref } = useNamespaceScope(declaredScopeResources(activeTab?.access));
 
     return (
-        <RequirePermission allowed={Boolean(activeTab)} loaded={loaded}>
+        <RequirePermission allowed={allowed} loaded={loaded}>
             {activeTab && <div className="page-layout">
                 {/* page-header, not bare: the tiles below sit in the Lit page's <main>, which
                     pads its content, and every other page renders its title there too. */}
                 <div className="page-header">
                     <p className="page-title">{welcomeName ? `Welcome, ${welcomeName}` : 'Welcome'}</p>
-                    {/* Keep the tab bar even when only one tab is visible. */}
+                    {/* Even a single tab names the content below and keeps the layout
+                        consistent as the number of visible tabs changes. */}
                     <div className="tab-bar">
                         {tabs.map(tab => (
                             <button

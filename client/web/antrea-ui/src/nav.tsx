@@ -18,7 +18,8 @@ import React, { useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router';
 import { Link, parsePath } from 'react-router';
 import '@antrea/ui-components';
-import { allowsPluginItem, can, canViewSummary, canViewFlows, canViewOverview, GATE_TRACEFLOW_CREATE, GATE_SUPPORTBUNDLE_LIST } from '@antrea/ui-components';
+import { allowsPluginItem, can, canViewSummary, canViewFlows, GATE_TRACEFLOW_CREATE, GATE_SUPPORTBUNDLE_LIST } from '@antrea/ui-components';
+import { getOverviewAccess } from './plugins';
 import type { LandingPageTab, PluginSidebarEntry } from './plugins';
 import { useAccess, useScopeUser } from './access';
 import { getLastScope, scopeSearch, subscribeLastScope } from './lastScope';
@@ -146,8 +147,7 @@ export default function NavTab({ pluginSidebarEntries: allPluginSidebarEntries, 
 
     // While the access summary hasn't loaded yet, render no core items: entries popping in once
     // loaded reads better than entries vanishing if the answer turns out to restrict something.
-    const visibleTabs = loaded ? landingPageTabs.filter(tab => allowsPluginItem({ summary, loaded }, tab.access)) : [];
-    const showOverview = loaded && (canViewOverview(summary) || visibleTabs.length > 0);
+    const { tabs: visibleTabs, allowed: showOverview } = getOverviewAccess(landingPageTabs, { summary, loaded });
     const showSummary = loaded && canViewSummary(summary);
     const showTraceflow = loaded && can(summary, GATE_TRACEFLOW_CREATE);
     const showFlows = loaded && canViewFlows(summary);

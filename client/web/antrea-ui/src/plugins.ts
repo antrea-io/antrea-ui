@@ -46,8 +46,8 @@ import validRange from 'semver/ranges/valid';
 import { parsePath } from 'react-router';
 import config from './config';
 import { pluginNamespaceScope } from './pluginScope';
-import { createPluginHostAccess, createNodeCardRegistry, isNamespaceAware, parseAccessRequirements } from '@antrea/ui-components';
-import type { EdgeExtraRenderer, FlowTableColumnsProcessor, PluginAccessRequirement } from '@antrea/ui-components';
+import { allowsPluginItem, canViewOverview, createPluginHostAccess, createNodeCardRegistry, isNamespaceAware, parseAccessRequirements } from '@antrea/ui-components';
+import type { AccessSummary, EdgeExtraRenderer, FlowTableColumnsProcessor, PluginAccessRequirement } from '@antrea/ui-components';
 // The host and the SDK must agree on AntreaPluginHost's shape (it's the contract every plugin's
 // registerX() call goes through), but only as types — importing them with `import type` here
 // costs nothing at runtime, so there's no reason to hand-duplicate the interface as the actual
@@ -248,6 +248,16 @@ function dedupeLandingPageTabs(items: RegisteredLandingPageTab[]): LandingPageTa
 
 export function getLandingPageTabs(): LandingPageTab[] {
     return dedupeLandingPageTabs(pluginLandingPageTabs);
+}
+
+// The sidebar, home redirect and route guard offer Overview when any tab is visible.
+export function getOverviewAccess(pluginTabs: LandingPageTab[], state: { summary: AccessSummary | null; loaded: boolean }) {
+    if (!state.loaded) return { tabs: [], allowed: false };
+    const tabs = pluginTabs.filter(tab => allowsPluginItem(state, tab.access));
+    if (canViewOverview(state.summary)) {
+        tabs.unshift({ id: BUILTIN_LANDING_PAGE_TAB_ID, label: 'Inventory & Events', tag: 'antrea-overview-page' });
+    }
+    return { tabs, allowed: tabs.length > 0 };
 }
 
 export function getEdgeExtraRenderers(): EdgeExtraRenderer[] {
