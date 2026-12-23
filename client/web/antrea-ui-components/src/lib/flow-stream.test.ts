@@ -354,15 +354,15 @@ describe('FlowStreamClient', () => {
         expect(cb.disconnected).toBe(1);
     });
 
-    test('passes the source rate settings along with a live batch', async () => {
-        const data = { flows: [{ id: 'a' }], exportIntervalMs: 10000, rateWindowMs: 45000 };
+    test('passes the export interval along with a live batch', async () => {
+        const data = { flows: [{ id: 'a' }], exportIntervalMs: 10000 };
         stubFetch(async () => sseResponse([`event: flow\ndata: ${JSON.stringify(data)}\n\n`]));
         const onFlows = vi.fn();
         const client = new FlowStreamClient({ clusterWide: true }, { ...makeCallbacks(), onFlows }, 10);
         client.start();
         await vi.advanceTimersByTimeAsync(10);
         expect(onFlows).toHaveBeenCalledWith(data.flows,
-            { exportIntervalMs: 10000, rateWindowMs: 45000 }, [Date.now() - 10]);
+            { exportIntervalMs: 10000 }, [Date.now() - 10]);
         client.stop();
     });
 

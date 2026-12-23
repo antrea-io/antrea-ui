@@ -614,7 +614,6 @@ func (h *SSEHandler) StreamFlows(c *gin.Context) {
 				flowEvt := apisv1.FlowStreamEvent{
 					Flows:            event.Flows,
 					ExportIntervalMs: event.ExportIntervalMs,
-					RateWindowMs:     event.RateWindowMs,
 				}
 				data, err := json.Marshal(flowEvt)
 				if err != nil {

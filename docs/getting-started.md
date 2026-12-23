@@ -70,11 +70,15 @@ If the store evicts a row, its sums start over the next time a record arrives
 for it. See the
 [flow source contract](../pkg/flowpb/README.md#flow-source-contract).
 
-For live streams, `exportInterval` (default `60s`) describes the expected
-export cadence. Set `rateWindow` (default `120s`) above both `exportInterval`
-and the sum of the Flow Aggregator's `activeFlowRecordTimeout` and the
-Agent's `activeFlowExportTimeout`. Both settings must be positive. The Helm
-shorthand accepts them under `flowAggregator` too.
+Live throughput assumes that the source reports each active connection
+at least once every 60 seconds. The UI averages traffic over 120 seconds.
+If the Flow Aggregator's `activeFlowRecordTimeout` or the Agent's
+`activeFlowExportTimeout` is much longer than 60 seconds, the displayed
+rate can be too high after an export and drop to zero between exports.
+
+The `flowAggregator.enabled=true` shorthand places the Flow Aggregator
+first among the `watch` sources. To configure it directly in `flowSources`,
+disable the shorthand as shown below.
 
 ```yaml
 flowAggregator:
@@ -86,9 +90,6 @@ flowSources:
     namespace: flow-aggregator
     caConfigMap: flow-aggregator-ca
 ```
-
-`flowAggregator.enabled=true` remains a supported Helm shorthand. It inserts
-FA as the first `watch` source, before `flowSources`.
 
 With `caConfigMap` set, create that ConfigMap in the source's `namespace`
 with the CA under `ca.crt`. The chart grants `get`, `list` and `watch` on that
@@ -113,9 +114,12 @@ See the [chart values](../build/charts/antrea-ui/README.md) for all options and
 routing. Sources must satisfy the
 [flow source contract](../pkg/flowpb/README.md#flow-source-contract).
 
-Hand-written backend configurations must replace `flowAggregator` with
-`flowSources`; the old key is rejected at startup. Existing Helm values remain
-supported.
+The Helm chart still supports the `flowAggregator` shorthand. When upgrading,
+remove `exportInterval` and `rateWindow` from `flowAggregator` and any
+`flowSources` entries. These settings no longer affect live throughput.
+
+In hand-written backend configurations, replace `flowAggregator` with
+`flowSources`. The backend rejects the old key at startup.
 
 ## Accessing the web UI
 

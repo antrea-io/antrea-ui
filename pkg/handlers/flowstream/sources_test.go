@@ -277,7 +277,7 @@ func TestSSECompletionReportsTruncation(t *testing.T) {
 	}
 }
 
-func TestSSEFlowRateSettings(t *testing.T) {
+func TestSSEFlowExportInterval(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		follow bool
@@ -290,7 +290,6 @@ func TestSSEFlowRateSettings(t *testing.T) {
 				source := scriptedEvents([]apisv1.FlowStreamEvent{{Flows: []apisv1.Flow{{ID: "one"}}}}, nil)
 				router := &RoutedSubscriber{Sources: []FlowSource{{
 					Name: "src", Watch: true, List: true, Subscriber: source,
-					ExportIntervalMs: 10000, RateWindowMs: 45000,
 				}}}
 				rr := newCloseNotifyRecorder()
 				url := "/api/v1/flows/stream?clusterWide=true&follow=" + strconv.FormatBool(tc.follow)
@@ -298,12 +297,11 @@ func TestSSEFlowRateSettings(t *testing.T) {
 				body := rr.Body.String()
 				require.Contains(t, body, "event:flow\ndata:{\"flows\":[{\"id\":\"one\"")
 				require.NotContains(t, body, `"counters"`)
+				require.NotContains(t, body, `"rateWindowMs"`)
 				if tc.follow {
-					require.Contains(t, body, `"exportIntervalMs":10000`)
-					require.Contains(t, body, `"rateWindowMs":45000`)
+					require.Contains(t, body, `"exportIntervalMs":60000`)
 				} else {
 					require.NotContains(t, body, `"exportIntervalMs"`)
-					require.NotContains(t, body, `"rateWindowMs"`)
 				}
 			})
 		})
@@ -482,8 +480,6 @@ func TestNewRoutedSubscriber(t *testing.T) {
 		assert.Equal(t, "flow-aggregator", router.Sources[0].Name)
 		assert.True(t, router.Sources[0].Watch)
 		assert.False(t, router.Sources[0].List)
-		assert.Equal(t, int64(60000), router.Sources[0].ExportIntervalMs)
-		assert.Equal(t, int64(120000), router.Sources[0].RateWindowMs)
 		assert.Equal(t, "flow-history", router.Sources[1].Name)
 		assert.False(t, router.Sources[1].Watch)
 		assert.True(t, router.Sources[1].List)

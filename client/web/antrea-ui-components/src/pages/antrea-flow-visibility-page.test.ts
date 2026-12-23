@@ -3155,7 +3155,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
         test('rates in the same batch expire relative to each event’s receipt', async () => {
             const { page, controller } = await mountLiveFlows();
             function enqueue(flow: Flow) {
-                const payload = { flows: [flow], exportIntervalMs: 250, rateWindowMs: 500 };
+                const payload = { flows: [flow], exportIntervalMs: 250 };
                 controller.enqueue(new TextEncoder().encode(`event: flow\ndata: ${JSON.stringify(payload)}\n\n`));
             }
             enqueue(makeFlow({ srcPod: 'early' }));
@@ -3171,7 +3171,7 @@ describe('AntreaFlowVisibilityPage — filters, sort, text filter, pause/resume,
 
         test('a short window expires on the tick at its exact deadline', async () => {
             const { page, controller } = await mountLiveFlows();
-            const payload = { flows: [makeFlow()], exportIntervalMs: 1000, rateWindowMs: 2000 };
+            const payload = { flows: [makeFlow()], exportIntervalMs: 1000 };
             controller.enqueue(new TextEncoder().encode(`event: flow\ndata: ${JSON.stringify(payload)}\n\n`));
             await vi.advanceTimersByTimeAsync(1000);
             expect(page.shadowRoot!.querySelector('thead')!.textContent).toContain('Throughput (2s)');

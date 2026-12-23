@@ -144,7 +144,6 @@ export function streamFilterKey(f: FlowStreamFilter): string {
 
 export interface RateSettings {
     exportIntervalMs?: number;
-    rateWindowMs?: number;
 }
 
 export interface FlowStreamCallbacks {
@@ -226,7 +225,7 @@ export class FlowStreamClient {
     private batchBuffer: Flow[] = [];
     // Record the receipt time of each flow so batching never extends its live rate.
     private receivedAt: number[] = [];
-    // Rate settings from the latest "flow" event in the batch.
+    // Export interval from the latest "flow" event in the batch.
     private settings?: RateSettings;
     private batchTimer: ReturnType<typeof setInterval> | null = null;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -500,7 +499,7 @@ export class FlowStreamClient {
                     // empty for a long time without anything being wrong, which is why the
                     // "comment" case below (the backend's periodic keepalive) resets this too.
                     this.reconnectAttempts = 0;
-                    this.settings = { exportIntervalMs: payload.exportIntervalMs, rateWindowMs: payload.rateWindowMs };
+                    this.settings = { exportIntervalMs: payload.exportIntervalMs };
                     const now = Date.now();
                     for (const flow of payload.flows) {
                         this.batchBuffer.push(flow);
