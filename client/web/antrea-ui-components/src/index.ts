@@ -47,7 +47,7 @@ export {
     apiFetchAppSettings,
     sessionIdentity,
 } from './lib/auth-api.js';
-export { APIError, setApiBase, getApiBase } from './lib/api.js';
+export { APIError, apiFetchJSON, setApiBase, getApiBase } from './lib/api.js';
 export { navigateTo } from './lib/navigation.js';
 export type {
     AccessSummary,

@@ -436,8 +436,8 @@ describe('FlowStore traffic accounting', () => {
         const next = delta(80, 2, 10);
         next.transport.sourcePort++;
         store.upsert(withPolicies(next, NetworkPolicyRuleAction.Drop), finite);
-        expect(first.identities).toEqual({ connections: 1, denied: 0, estimated: false });
-        expect(store.getAll()[0].identities).toEqual({ connections: 2, denied: 1, estimated: false });
+        expect(first.identities).toEqual({ connections: 1, denied: 0, unprotected: 1, estimated: false });
+        expect(store.getAll()[0].identities).toEqual({ connections: 2, denied: 1, unprotected: 1, estimated: false });
     });
 
     test('bounds dense samples and still accounts for records without an end time', () => {
@@ -474,6 +474,24 @@ describe('FlowStore traffic accounting', () => {
         const denied = withPolicies(flows[0], NetworkPolicyRuleAction.Drop);
         store.upsertBatch([denied, denied]);
         expect(store.getAll()[0].identities).toEqual({ ...before, denied: 1 });
+    });
+
+    test('unprotected identities survive overflow and repeated reports until reconnect', () => {
+        const store = new FlowStore();
+        const flows = Array.from({ length: 17 }, (_, i) => {
+            const flow = delta(80, 1, 10);
+            flow.transport.sourcePort = i + 1;
+            return flow;
+        });
+        store.upsertBatch(flows.map(flow => withPolicies(structuredClone(flow), NetworkPolicyRuleAction.Allow)));
+        expect(store.getAll()[0].identities).toMatchObject({ estimated: true, unprotected: 0 });
+        store.upsertBatch([flows[0], flows[0]]);
+        expect(store.getAll()[0].identities?.unprotected).toBe(1);
+        store.restartSums();
+        expect(store.getAll()[0].identities).toBeUndefined();
+        store.upsertBatch(flows);
+        const counts = store.getAll()[0].identities!;
+        expect(counts.unprotected).toBe(counts.connections);
     });
 
     test('overflow estimates stay monotonic and never cap traffic', () => {

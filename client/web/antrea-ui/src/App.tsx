@@ -21,6 +21,7 @@ import '@antrea/ui-components';
 import { apiSession, APIError, resetAccessSummary, sessionIdentity } from '@antrea/ui-components';
 import type { SessionInfo } from '@antrea/ui-components';
 import { Outlet, Link } from 'react-router';
+import About from './About';
 import NavTab from './nav';
 import { useLogout } from './logout';
 import { AppErrorProvider, AppErrorNotification } from './errors';
@@ -156,27 +157,28 @@ function App({ pluginSidebarEntries = [], landingPageTabs = [], incompatiblePlug
     return (
         <div className="app-shell">
             <Provider store={store}>
-                <header className="app-header">
-                    <div className="app-header-left">
-                        <Link to="/">
-                            <img src={logo} alt="Antrea logo" className="App-logo" />
-                        </Link>
-                        <h1>Antrea UI</h1>
-                    </div>
-                    <div className="app-header-right">
-                        <UserIdentity />
-                        <Logout />
-                    </div>
-                </header>
-                <IncompatiblePluginBanners plugins={incompatiblePlugins} />
-                <div className="app-body">
-                    <AppErrorProvider>
-                        <AccessProvider>
+                <AccessProvider>
+                    <header className="app-header">
+                        <div className="app-header-left">
+                            <Link to="/">
+                                <img src={logo} alt="Antrea logo" className="App-logo" />
+                            </Link>
+                            <h1>Antrea UI</h1>
+                        </div>
+                        <div className="app-header-right">
+                            <About />
+                            <UserIdentity />
+                            <Logout />
+                        </div>
+                    </header>
+                    <IncompatiblePluginBanners plugins={incompatiblePlugins} />
+                    <div className="app-body">
+                        <AppErrorProvider>
                             <AuthShell pluginSidebarEntries={pluginSidebarEntries} landingPageTabs={landingPageTabs} />
-                        </AccessProvider>
-                        <AppErrorNotification />
-                    </AppErrorProvider>
-                </div>
+                            <AppErrorNotification />
+                        </AppErrorProvider>
+                    </div>
+                </AccessProvider>
             </Provider>
         </div>
     );

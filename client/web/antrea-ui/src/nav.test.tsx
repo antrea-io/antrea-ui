@@ -121,7 +121,7 @@ describe('NavTab — Flow Visibility built-in nesting', () => {
         const listLinks = document.querySelectorAll('a[href="/flows/list"]');
         const mapLink = document.querySelector('a[href="/flows/map"]');
         expect(listLinks).toHaveLength(2);
-        expect(mapLink).not.toBeNull();
+        expect(mapLink?.textContent).toContain('Service Map');
 
         const group = mapLink!.closest('antrea-nav-group');
         expect(group).not.toBeNull();

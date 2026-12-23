@@ -99,9 +99,10 @@ For connection counts, keep `start_ts` and the source port stable across all
 records of a connection. Within a group, the UI counts distinct pairs seen
 since connect or within a finite query. Without a start time, it uses just
 the source port. The UI stores 31-bit fingerprints of these identities, so
-rare collisions can merge connections and their denial histories. Once a
-group exceeds 16 distinct connection fingerprints, the UI estimates both
-total and denied connections, even if only a few were denied. A `~` marks
+rare collisions can merge connections and their histories of denied and
+unprotected traffic. Once a group exceeds 16 distinct connection fingerprints,
+the UI estimates total, denied and unprotected connection counts, even if
+only a few connections were denied or unprotected. A `~` marks
 a HyperLogLog estimate (about 13% standard error per group).
 [Antrea #8775](https://github.com/antrea-io/antrea/issues/8775) can cause an
 idle correlated connection to be counted twice. Uncorrelated denied retries

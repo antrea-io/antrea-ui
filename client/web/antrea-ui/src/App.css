@@ -83,11 +83,12 @@ body {
     align-items: flex-end;
     line-height: 1.2;
     min-width: 0;
+    max-width: 16rem;
 }
 
 .app-user-identity-name,
 .app-user-identity-kind {
-    max-width: 16rem;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -360,4 +361,43 @@ antrea-nav:not([expanded]) antrea-nav-group::part(toggle) {
 .text-secondary {
     font-size: var(--antrea-font-size-sm, 0.75rem);
     color: var(--antrea-color-text-muted, #adbbc4);
+}
+
+.about-dialog {
+    background: var(--antrea-color-bg-surface, #243340);
+    color: var(--antrea-color-text, #e9ecef);
+    border: 1px solid var(--antrea-color-border, #314351);
+    border-radius: 6px;
+    padding: 1.5rem;
+    width: min(26rem, 85vw);
+    box-sizing: border-box;
+}
+
+.about-dialog::backdrop {
+    background: rgb(0 0 0 / 55%);
+}
+
+.about-dialog h2 {
+    font-size: 1.25rem;
+    margin: 0;
+}
+
+.about-dialog dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.75rem 1rem;
+    margin: 1.5rem 0;
+}
+
+.about-dialog dt {
+    color: var(--antrea-color-text-muted, #adbbc4);
+}
+
+.about-dialog dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.about-dialog antrea-button {
+    float: right;
 }
