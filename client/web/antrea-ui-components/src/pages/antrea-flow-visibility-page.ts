@@ -2640,7 +2640,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             d3.select<SVGPathElement, D3Link>(path).datum().edgeKey, path,
         ]));
         const edgeLabelByKey = new Map<string, SVGGElement>();
-        const bindEdgeEvents = <E extends SVGElement, P>(selection: d3.Selection<E, D3Link, SVGGElement, P>) => selection
+        const bindEdgeEvents = (elements: SVGElement[]) => d3.selectAll<SVGElement, D3Link>(elements)
             .style('cursor', 'pointer')
             .on('mouseenter', (event, d) => {
                 this._hoveredEdgeKey = d.edgeKey;
@@ -2670,8 +2670,8 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 if (event.type === 'contextmenu') event.preventDefault();
                 void this._openEdgeDetails(d.edgeKey);
             });
-        bindEdgeEvents(linkPaths);
-        bindEdgeEvents(edgeHitPaths)
+        bindEdgeEvents(linkPaths.nodes());
+        bindEdgeEvents(edgeHitPaths.nodes())
             .attr('role', 'button').attr('tabindex', 0)
             .attr('aria-keyshortcuts', 'Shift+F10')
             .attr('aria-label', d => {
@@ -2692,7 +2692,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         // Edge labels
         const edgeLabelGroups = layer('edge-labels').selectAll<SVGGElement, D3Link>('g')
             .data(d3Links.filter(d => d.label.text), d => d.edgeKey).join('g');
-        bindEdgeEvents(edgeLabelGroups);
+        bindEdgeEvents(edgeLabelGroups.nodes());
         for (const group of edgeLabelGroups.nodes()) edgeLabelByKey.set(d3.select<SVGGElement, D3Link>(group).datum().edgeKey, group);
         edgeLabelGroups.selectAll('rect').data(d => [d]).join('rect')
             .attr('rx', 3).attr('ry', 3).style('fill', MAP_COLOR_VAR.edgeLabelBg).style('stroke', d => EDGE_COLOR_VAR[d.role]).attr('stroke-width', 0.5).attr('stroke-opacity', 0.5);
