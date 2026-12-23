@@ -195,8 +195,6 @@ type FlowStreamEvent struct {
 	// ExportIntervalMs is the expected interval between active flow exports in milliseconds.
 	// Only live streams include it.
 	ExportIntervalMs int64 `json:"exportIntervalMs,omitempty"`
-	// RateWindowMs is the throughput averaging window in milliseconds. Only live streams include it.
-	RateWindowMs int64 `json:"rateWindowMs,omitempty"`
 	// Truncated is set internally, never serialized, on the event in which a finite query's
 	// source delivered the record beyond the result limit, which was dropped from Flows.
 	Truncated bool `json:"-"`

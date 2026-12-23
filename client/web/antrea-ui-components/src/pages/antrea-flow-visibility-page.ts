@@ -26,7 +26,7 @@ import type { NamespaceScopeHandle, NamespaceScopeState } from '../lib/namespace
 import { GATE_FLOWS_WATCH, GATE_FLOWS_LIST } from '../lib/access-api.js';
 import type { ScopeSelectDetail } from '../antrea-namespace-picker.js';
 import { SessionAwarePage } from '../lib/session-aware-page.js';
-import { FlowStore, FlowEntry, FlowVerdict, RATE_WINDOW_MS, entryBitRate } from '../lib/flow-store.js';
+import { FlowStore, FlowEntry, FlowVerdict, rateWindowMs, entryBitRate } from '../lib/flow-store.js';
 import { SeenNames } from '../lib/seen-names.js';
 import {
     FlowType,
@@ -2002,7 +2002,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._queryState = this._following ? 'idle' : 'loading';
         this._client = new FlowStreamClient(this._filter, {
             onFlows: (flows, settings, receivedAt) => {
-                const windowMs = settings?.rateWindowMs ?? RATE_WINDOW_MS;
+                const windowMs = rateWindowMs(settings?.exportIntervalMs);
                 if (this._following && (!this._expiryTimer || windowMs !== this._windowMs)) {
                     this._windowMs = windowMs;
                     // A terminal error can flush the final batch after onDisconnected.

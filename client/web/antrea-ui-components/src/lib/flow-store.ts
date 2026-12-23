@@ -22,8 +22,12 @@ const DEFAULT_MAX_ENTRIES = 10_000;
 
 const NO_TRAFFIC = { packets: 0, octets: 0, reversePackets: 0, reverseOctets: 0 };
 
-// Two typical Flow Aggregator export intervals.
-export const RATE_WINDOW_MS = 120_000;
+const DEFAULT_EXPORT_INTERVAL_MS = 60_000;
+
+// Average over two exports so a late report does not immediately drop the rate to zero.
+export function rateWindowMs(exportIntervalMs = DEFAULT_EXPORT_INTERVAL_MS): number {
+    return 2 * exportIntervalMs;
+}
 
 // A point in the rate history, in milliseconds. The cumulative byte count
 // includes only records with a valid endTs.
@@ -250,9 +254,10 @@ export class FlowStore {
         }
 
         const shown = withTotals(flow, addDeltas(existing?.flow, flow));
-        const window = settings.rateWindowMs ?? RATE_WINDOW_MS;
+        const interval = settings.exportIntervalMs ?? DEFAULT_EXPORT_INTERVAL_MS;
+        const window = rateWindowMs(interval);
         const previous = existing?.samples ?? [];
-        const samples = deltaSamples(previous, flow, settings.exportIntervalMs ?? 60_000, window);
+        const samples = deltaSamples(previous, flow, interval, window);
         // An untimestamped delta updates totals but cannot refresh a stale rate.
         const keepRate = samples === previous;
         const entry: FlowEntry = {

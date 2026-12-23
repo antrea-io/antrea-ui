@@ -375,16 +375,6 @@ func TestValidateFlowSources(t *testing.T) {
 			s.Capabilities = []string{"get"}
 			return []FlowSourceConfig{s}
 		}},
-		{name: "invalid window", wantErr: "rateWindow", sources: func() []FlowSourceConfig {
-			s := valid()
-			s.RateWindow = new(time.Minute)
-			return []FlowSourceConfig{s}
-		}},
-		{name: "zero interval", wantErr: "exportInterval", sources: func() []FlowSourceConfig {
-			s := valid()
-			s.ExportInterval = new(time.Duration)
-			return []FlowSourceConfig{s}
-		}},
 		{name: "CA ConfigMap without namespace", wantErr: "namespace must be a valid Kubernetes namespace name", sources: func() []FlowSourceConfig {
 			s := valid()
 			s.CAConfigMap = "fa-ca"
@@ -438,12 +428,12 @@ func TestLoadConfigFlowSources(t *testing.T) {
 	assert.Empty(t, config.FlowSources)
 
 	config, err = loadConfigFromJSON(t, `{"flowSources": [
-		{"name": "flow-aggregator", "capabilities": ["watch"], "address": "fa:14740", "exportInterval": "10s", "rateWindow": "45s", "caConfigMap": "fa-ca", "namespace": "flow-aggregator"},
+		{"name": "flow-aggregator", "capabilities": ["watch"], "address": "fa:14740", "caConfigMap": "fa-ca", "namespace": "flow-aggregator"},
 		{"name": "flow-history", "capabilities": ["list"], "address": "history:14740", "serverName": "history.example.test", "insecureSkipVerify": true}
 	]}`)
 	require.NoError(t, err)
 	assert.Equal(t, []FlowSourceConfig{
-		{Name: "flow-aggregator", Capabilities: []string{"watch"}, Address: "fa:14740", ExportInterval: new(10 * time.Second), RateWindow: new(45 * time.Second), CAConfigMap: "fa-ca", Namespace: "flow-aggregator"},
+		{Name: "flow-aggregator", Capabilities: []string{"watch"}, Address: "fa:14740", CAConfigMap: "fa-ca", Namespace: "flow-aggregator"},
 		{Name: "flow-history", Capabilities: []string{"list"}, Address: "history:14740", ServerName: "history.example.test", InsecureSkipVerify: true},
 	}, config.FlowSources)
 }

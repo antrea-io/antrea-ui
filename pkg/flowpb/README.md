@@ -112,11 +112,13 @@ busiest edges can change during replay. Verdict history survives reconnects.
 Eviction loses a group's history, sums, samples and counts. Missing delta
 records leave totals incomplete.
 
-Live throughput averages the change in the group's byte sum over
-`rateWindow` ending at its latest record time. The first export after a gap
-spreads traffic over `exportInterval`. Late records add bytes to the newest
-sample, so replaying records older than the window can temporarily inflate
-throughput. Records without a valid end time count toward byte totals but
+Live throughput assumes that a source reports each active connection at
+least once every 60 seconds. The UI averages the change in the group's
+byte sum over two export intervals (120 seconds) ending at its latest
+record time. The first export after a gap spreads traffic over one
+interval. Late records add bytes to the newest sample, so replaying
+records older than the window can temporarily inflate throughput.
+Records without a valid end time count toward byte totals but
 do not affect throughput. Reordering does not change byte totals. A quiet
 group's rate expires one window after receipt of its last timestamped
 record, including when old records are replayed.

@@ -311,24 +311,33 @@ describe('FlowStore traffic accounting', () => {
         return flow;
     }
 
-    test('a single export contributes a rate until its receipt deadline, regardless of LRU reads', () => {
+    test('a single export contributes a rate for two export intervals, regardless of LRU reads', () => {
         const store = new FlowStore();
-        store.upsert(delta(80, 1, 120), false, { exportIntervalMs: 10_000, rateWindowMs: 30_000 });
+        store.upsert(delta(80, 5, 1200), false, { exportIntervalMs: 300_000 });
         const [entry] = store.getAll();
-        const deadline = entry.lastSeen + 30_000;
-        expect(entryBitRate(entry, deadline - 1)).toBe(32);
+        const deadline = entry.lastSeen + 600_000;
+        expect(entryBitRate(entry, deadline - 1)).toBe(16);
         store.get(entry.key);
         expect(entryBitRate(entry, deadline)).toBe(0);
         expect(entry.identities?.connections).toBe(1);
     });
 
+    test('spreads the first export after a gap over the export interval', () => {
+        const store = new FlowStore();
+        store.upsertBatch([delta(80, 5, 1200), delta(80, 12, 1200)], false, { exportIntervalMs: 300_000 });
+        // The 10-minute window starts at 2:00, so it includes 3/5 of the first export.
+        expect(entryBitRate(store.getAll()[0])).toBeCloseTo((720 + 1200) * 8 / 600);
+    });
+
     test('interpolates at the boundary and merges late exports without moving time back', () => {
         const store = new FlowStore();
-        const settings = { exportIntervalMs: 60_000, rateWindowMs: 90_000 };
-        store.upsertBatch([delta(80, 1, 120), delta(80, 2, 60), delta(80, 1, 30)], false, settings);
-        expect(entryBitRate(store.getAll()[0])).toBeCloseTo(150 * 8 / 90);
-        store.upsert(delta(80, 8, 45), false, settings);
-        expect(entryBitRate(store.getAll()[0])).toBe(4);
+        // At 2:30 the default two-minute window starts halfway through the first export.
+        const second = delta(80, 2, 60);
+        second.endTs = new Date(Date.parse(second.endTs) + 30_000).toISOString();
+        store.upsertBatch([delta(80, 1, 120), second, delta(80, 1, 30)]);
+        expect(entryBitRate(store.getAll()[0])).toBe(150 * 8 / 120);
+        store.upsert(delta(80, 8, 45));
+        expect(entryBitRate(store.getAll()[0])).toBe(3);
     });
 
     test('a zero report in the same bucket does not extend a burst', () => {
@@ -404,16 +413,19 @@ describe('FlowStore traffic accounting', () => {
         }
     });
 
-    test('frequent gaps do not stretch a burst past the window boundary', () => {
+    test('a gap followed by dense samples does not stretch a burst past the window boundary', () => {
         const store = new FlowStore();
-        const settings = { exportIntervalMs: 1000, rateWindowMs: 120_000 };
-        for (let second = 0; second <= 120; second += 2) {
-            const flow = delta(80, 0, second ? 0 : 120);
+        store.upsert(delta(80, 0, 0));
+        const burst = delta(80, 0, 120);
+        burst.endTs = new Date(Date.parse(burst.endTs) + 1000).toISOString();
+        store.upsert(burst);
+        for (let second = 62; second <= 121; second++) {
+            const flow = delta(80, 0, 0);
             flow.endTs = new Date(Date.parse(flow.endTs) + second * 1000).toISOString();
-            store.upsert(flow, false, settings);
+            store.upsert(flow);
             const [entry] = store.getAll();
             expect(entry.samples.length).toBeLessThanOrEqual(16);
-            expect(entryBitRate(entry)).toBe(second < 120 ? 8 : 0);
+            expect(entryBitRate(entry)).toBe(second < 121 ? 8 : 0);
         }
     });
 
@@ -431,7 +443,7 @@ describe('FlowStore traffic accounting', () => {
     test('bounds dense samples and still accounts for records without an end time', () => {
         const store = new FlowStore();
         for (let i = 0; i < 100; i++) {
-            store.upsert(delta(80, i, 60), false, { exportIntervalMs: 1000, rateWindowMs: 3_600_000 });
+            store.upsert(delta(80, i, 60), false, { exportIntervalMs: 1_800_000 });
         }
         const [before] = store.getAll();
         expect(before.samples.length).toBeLessThanOrEqual(16);

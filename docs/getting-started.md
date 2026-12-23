@@ -70,11 +70,11 @@ If the store evicts a row, its sums start over the next time a record arrives
 for it. See the
 [flow source contract](../pkg/flowpb/README.md#flow-source-contract).
 
-For live streams, `exportInterval` (default `60s`) describes the expected
-export cadence. Set `rateWindow` (default `120s`) above both `exportInterval`
-and the sum of the Flow Aggregator's `activeFlowRecordTimeout` and the
-Agent's `activeFlowExportTimeout`. Both settings must be positive. The Helm
-shorthand accepts them under `flowAggregator` too.
+Live throughput assumes that the source reports each active connection
+at least once every 60 seconds. The UI averages traffic over 120 seconds.
+If the Flow Aggregator's `activeFlowRecordTimeout` or the Agent's
+`activeFlowExportTimeout` is much longer than 60 seconds, the displayed
+rate can be too high after an export and drop to zero between exports.
 
 ```yaml
 flowAggregator:

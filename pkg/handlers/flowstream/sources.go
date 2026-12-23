@@ -52,14 +52,11 @@ func NewRoutedSubscriber(
 			router.Close()
 			return nil, fmt.Errorf("failed to create subscriber for flow source %q: %w", cfg.Name, err)
 		}
-		interval, window := cfg.RateIntervals()
 		router.Sources = append(router.Sources, FlowSource{
-			Name:             cfg.Name,
-			Watch:            cfg.HasCapability(serverconfig.FlowSourceCapabilityWatch),
-			List:             cfg.HasCapability(serverconfig.FlowSourceCapabilityList),
-			ExportIntervalMs: interval.Milliseconds(),
-			RateWindowMs:     window.Milliseconds(),
-			Subscriber:       subscriber,
+			Name:       cfg.Name,
+			Watch:      cfg.HasCapability(serverconfig.FlowSourceCapabilityWatch),
+			List:       cfg.HasCapability(serverconfig.FlowSourceCapabilityList),
+			Subscriber: subscriber,
 		})
 	}
 	return router, nil
