@@ -462,12 +462,12 @@ hostAliases: []
 # request needs is its default, and the Flow Aggregator, when enabled through `flowAggregator`,
 # always comes first. Each entry is
 # `{name, capabilities, address, namespace, caConfigMap, serverName, insecureSkipVerify}`.
-# Live throughput assumes that each active connection is reported at least every 60 seconds.
 # `name` is a unique DNS-1123 label, used in requests as `source=<name>` (`flow-aggregator` is
 # reserved while `flowAggregator.enabled` is true); `capabilities` lists `watch` (live streams)
 # and/or `list` (finite queries), at least one. Every source must report byte and packet
 # deltas since the previous report for each connection. The UI sums these deltas across
 # all connections in a row.
+# Live throughput assumes that each active connection is reported at least every 60 seconds.
 # A finite query filters by record end time, so a delta can include earlier traffic.
 # Live sums restart on reconnect and include buffered records. Eviction discards the
 # row's sums (see the flow source contract in pkg/flowpb/README.md).

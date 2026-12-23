@@ -76,10 +76,6 @@ If the Flow Aggregator's `activeFlowRecordTimeout` or the Agent's
 `activeFlowExportTimeout` is much longer than 60 seconds, the displayed
 rate can be too high after an export and drop to zero between exports.
 
-The `flowAggregator.enabled=true` shorthand places the Flow Aggregator
-first among the `watch` sources. To configure it directly in `flowSources`,
-disable the shorthand as shown below.
-
 ```yaml
 flowAggregator:
   enabled: false
@@ -90,6 +86,9 @@ flowSources:
     namespace: flow-aggregator
     caConfigMap: flow-aggregator-ca
 ```
+
+`flowAggregator.enabled=true` remains a supported Helm shorthand. It inserts
+FA as the first `watch` source, before `flowSources`.
 
 With `caConfigMap` set, create that ConfigMap in the source's `namespace`
 with the CA under `ca.crt`. The chart grants `get`, `list` and `watch` on that
@@ -114,12 +113,9 @@ See the [chart values](../build/charts/antrea-ui/README.md) for all options and
 routing. Sources must satisfy the
 [flow source contract](../pkg/flowpb/README.md#flow-source-contract).
 
-The Helm chart still supports the `flowAggregator` shorthand. When upgrading,
-remove `exportInterval` and `rateWindow` from `flowAggregator` and any
-`flowSources` entries. These settings no longer affect live throughput.
-
-In hand-written backend configurations, replace `flowAggregator` with
-`flowSources`. The backend rejects the old key at startup.
+Hand-written backend configurations must replace `flowAggregator` with
+`flowSources`; the old key is rejected at startup. Existing Helm values remain
+supported.
 
 ## Accessing the web UI
 

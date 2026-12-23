@@ -322,6 +322,13 @@ describe('FlowStore traffic accounting', () => {
         expect(entry.identities?.connections).toBe(1);
     });
 
+    test('spreads the first export after a gap over the export interval', () => {
+        const store = new FlowStore();
+        store.upsertBatch([delta(80, 5, 1200), delta(80, 12, 1200)], false, { exportIntervalMs: 300_000 });
+        // The 10-minute window starts at 2:00, so it includes 3/5 of the first export.
+        expect(entryBitRate(store.getAll()[0])).toBeCloseTo((720 + 1200) * 8 / 600);
+    });
+
     test('interpolates at the boundary and merges late exports without moving time back', () => {
         const store = new FlowStore();
         // At 2:30 the default two-minute window starts halfway through the first export.
