@@ -20,7 +20,7 @@ export interface PositionedNode extends SimulationNodeDatum { id: string; }
 /** Reconciles graph metadata without losing positions, velocities or pins.
  * New nodes start near retained namespace members, a connected neighbour, or the map centre. Whether the
  * retained nodes stay put while additions settle is up to the caller, see
- * pinMapNodes. Reheat when nodes are added or their collision radii grow.
+ * pinMapNodes. Reheat when nodes are added or a growing peer overlaps another node.
  */
 export function reconcileMapNodes<N extends PositionedNode>(
     previous: N[], incoming: N[], edges: { source: string; target: string }[],

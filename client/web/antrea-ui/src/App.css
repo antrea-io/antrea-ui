@@ -83,11 +83,12 @@ body {
     align-items: flex-end;
     line-height: 1.2;
     min-width: 0;
+    max-width: 16rem;
 }
 
 .app-user-identity-name,
 .app-user-identity-kind {
-    max-width: 16rem;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

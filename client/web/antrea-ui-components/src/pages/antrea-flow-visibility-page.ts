@@ -2469,7 +2469,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         const d3svg = d3.select(svg);
         const previousNodes = this._simulation?.nodes() ?? [];
         // Eviction can replace an address count with a much wider IPv6 address. Check
-        // before reconciliation overwrites the old labels, then settle growing peers like additions.
+        // for growth before reconciliation overwrites the old labels.
         const growing = previousNodes.filter(node => {
             const next = graph.nodeMap.get(node.id);
             return next?.addresses && nodeCollideRadius(next) > nodeCollideRadius(node);
@@ -2481,16 +2481,17 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         );
         const settling = new Set(added);
         for (const node of growing) {
-            if (!node.userPinned) {
-                settling.add(node);
-                continue;
-            }
-            // Preserve drag positions by letting only overlapping neighbours move.
             const radius = nodeCollideRadius(node);
             for (const other of d3Nodes) {
-                if (!other.userPinned && Math.hypot(other.x! - node.x!, other.y! - node.y!) < radius + nodeCollideRadius(other)) {
-                    settling.add(other);
+                if (other === node) continue;
+                const distance = Math.hypot(other.x! - node.x!, other.y! - node.y!);
+                if (distance >= radius + nodeCollideRadius(other)) continue;
+                // Preserve a dragged peer's position by moving its overlapping neighbours.
+                if (!node.userPinned) {
+                    settling.add(node);
+                    break;
                 }
+                if (!other.userPinned) settling.add(other);
             }
         }
         const previousWorkloadNamespaces = new Set(previousNodes.filter(n => n.kind === 'workload').map(n => n.namespace));
@@ -3851,7 +3852,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                         `)}
                         <div class="legend-row"><svg width="24" height="6"><line x1="0" y1="3" x2="24" y2="3" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4"/></svg><span>Policy outcome varies by connection</span></div>
                         <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nsHullFill};stroke:${MAP_COLOR_VAR.nsHullStroke}" stroke-width="1" stroke-dasharray="4,2"/></svg><span>Namespace</span></div>
-                        <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nsHullFill};stroke:${EDGE_COLOR_VAR.drop}" stroke-width="1" stroke-dasharray="4,2"/></svg><span>Namespace with denied internal connections</span></div>
+                        ${this._clusterWide ? html`
+                            <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nsHullFill};stroke:${EDGE_COLOR_VAR.drop}" stroke-width="1" stroke-dasharray="4,2"/></svg><span>Collapsed namespace with denied internal connections</span></div>
+                        ` : nothing}
                         <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="6" ry="6" style="fill:${MAP_COLOR_VAR.nodeFill};stroke:${MAP_COLOR_VAR.nodeStroke}" stroke-width="1.5"/></svg><span>Service (destination only)</span></div>
                         <div class="legend-row"><svg width="24" height="14"><rect x="1" y="1" width="22" height="12" rx="3" ry="3" style="fill:${MAP_COLOR_VAR.nodeFill};stroke:${MAP_COLOR_VAR.nodeStroke}" stroke-width="1.5"/></svg><span>Workload</span></div>
                         <div class="legend-row"><svg width="24" height="14"><circle cx="12" cy="7" r="6" style="fill:${MAP_COLOR_VAR.externalFill};stroke:${MAP_COLOR_VAR.externalStroke}" stroke-width="1.5"/></svg><span>External</span></div>

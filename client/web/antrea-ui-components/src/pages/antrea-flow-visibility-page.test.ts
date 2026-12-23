@@ -1574,7 +1574,7 @@ describe('AntreaFlowVisibilityPage — viewMode', () => {
         expect(page.shadowRoot!.querySelector('.page-title')!.textContent).toBe('Service Map');
         expect(page.shadowRoot!.querySelector('.page-title + .status-row')?.textContent).toContain('0 connections');
         const legend = page.shadowRoot!.querySelector('.map-legend')!;
-        expect(legend.textContent).toContain('Namespace with denied internal connections');
+        expect(legend.textContent).not.toContain('denied internal connections');
         expect(legend.querySelectorAll('circle')).toHaveLength(2);
         const colors = Array.from(legend.querySelectorAll('line'), line => line.getAttribute('style'));
         expect(colors.slice(0, 3)).toEqual([
@@ -5726,6 +5726,28 @@ describe('AntreaFlowVisibilityPage — incremental service map', () => {
         expect(root.querySelector<HTMLButtonElement>('[aria-label="Fit to view"]')!.disabled).toBe(false);
     });
 
+    test('a growing peer with room for its label does not restart the layout', async () => {
+        const { page, state } = await mountMap();
+        const flows = Array.from({ length: 10 }, (_, i) => makeFlow({
+            dstIP: `10.0.1.${i + 1}`, dstNs: '', dstPod: '', dstDisclosure: EndpointDisclosure.Flow,
+        }));
+        await update(page, state, flows.slice(0, 9));
+        const simulation = state._simulation.stop().alpha(0);
+        const client = simulation.nodes().find(n => n.id === 'default/client')!;
+        const peer = simulation.nodes().find(n => n.id.startsWith('undisclosed-peer:'))!;
+        client.x = client.y = peer.y = 100;
+        peer.x = 400;
+        simulation.on('end')!.call(simulation);
+        const radius = () => Number(page.shadowRoot!.querySelector('.node-body circle')!.getAttribute('r'));
+        const previousRadius = radius();
+        const restart = vi.spyOn(simulation, 'restart');
+
+        await update(page, state, flows);
+        expect(radius()).toBeGreaterThan(previousRadius);
+        expect(restart).not.toHaveBeenCalled();
+        expect([peer.x, peer.y]).toEqual([400, 100]);
+    });
+
     test.each([false, true])('eviction exposing a long IPv6 address separates a peer and its neighbour (peer pinned: %s)', async pinned => {
         const { page, state } = await mountMap();
         const peerFlow = (dstIP: string) => makeFlow({
@@ -7277,6 +7299,7 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(state._graphRef.nodes[0].internal).toEqual({ connections: 2, denied: 1, unprotected: 1, bytes: 400, historicalDenial: true });
         expect(state._graphRef.edges).toHaveLength(0);
         expect(page.shadowRoot!.querySelector('.nodes')!.textContent).toContain('2 internal · 1 denied');
+        expect(page.shadowRoot!.querySelector('.map-legend')!.textContent).toContain('Collapsed namespace with denied internal connections');
         const node = page.shadowRoot!.querySelector('.nodes .node')!;
         expect((node.querySelector('rect') as SVGElement).style.stroke).toContain('--antrea-color-edge-drop');
         const labels = node.querySelectorAll('text');
