@@ -10,6 +10,22 @@
 
   // Monitored branches
   baseBranches: ["main"],
+
+  // Same list as config:base (:ignoreModulesAndTests preset), without **/examples/** so that the
+  // example plugins are managed. Setting ignorePaths replaces the preset's list, so the other
+  // entries have to be repeated here.
+  ignorePaths: [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "**/.mise/locks/**",
+    "**/.config/mise/locks/**",
+  ],
+
   prConcurrentLimit: 10,
   prHourlyLimit: 0,
 
@@ -23,6 +39,12 @@
 
   // Enabling security updates based on GitHub's Dependabot-style security alerts
   vulnerabilityAlerts: {
+    enabled: true,
+  },
+
+  // Regenerate the npm lockfiles periodically. This is the only way transitive dependencies get
+  // updated, including when they have security alerts.
+  lockFileMaintenance: {
     enabled: true,
   },
 
@@ -47,6 +69,16 @@
       // Require a 10-day stabilization period before updating npm packages,
       // to reduce exposure to recent high-profile supply chain attacks on popular NPM packages
       minimumReleaseAge: "10 days",
+    },
+
+    // Lockfile maintenance has no release timestamp for Renovate to check, so with a
+    // minimumReleaseAge it would stay pending forever. The package managers enforce the same
+    // 10-day period instead: see npmMinimalAgeGate in client/web/.yarnrc.yml and min-release-age
+    // in plugins/examples/pod-counter/.npmrc.
+    {
+      matchManagers: ["npm"],
+      matchUpdateTypes: ["lockFileMaintenance"],
+      minimumReleaseAge: null,
     },
 
     // Automerge npm non-major updates
