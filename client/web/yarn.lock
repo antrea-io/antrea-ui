@@ -338,14 +338,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@hpcc-js/wasm@npm:2.38.1":
-  version: 2.38.1
-  resolution: "@hpcc-js/wasm@npm:2.38.1"
+"@hpcc-js/wasm@npm:2.38.2":
+  version: 2.38.2
+  resolution: "@hpcc-js/wasm@npm:2.38.2"
   dependencies:
-    yargs: "npm:18.2.0"
+    yargs: "npm:18.2.1"
   bin:
     dot-wasm: deprecated/dot-wasm.js
-  checksum: 10c0/22c1ab8dc92c0f96be976b551fd2a5b85d19f7294231f66068577b3ac183a33162b741062f945bf422108410e2065d9ec9b4d53849d6ca798c45e5dd053c5d3e
+  checksum: 10c0/cdb67cf3eaf29f17a53cc05f332a1206278c4c60a7fee96710d656081355e3c69acc14095ca21a9326461501ae5deb7cc71199264a0c97801a262c96e5a38d5c
   languageName: node
   linkType: hard
 
@@ -5629,9 +5629,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"yargs@npm:18.2.0, yargs@npm:^18.1.0":
-  version: 18.2.0
-  resolution: "yargs@npm:18.2.0"
+"yargs@npm:18.2.1, yargs@npm:^18.1.0":
+  version: 18.2.1
+  resolution: "yargs@npm:18.2.1"
   dependencies:
     cliui: "npm:^9.0.1"
     escalade: "npm:^3.1.1"
@@ -5639,7 +5639,7 @@ __metadata:
     string-width: "npm:^8.2.1"
     y18n: "npm:^5.0.5"
     yargs-parser: "npm:^22.0.0"
-  checksum: 10c0/7419338c3c00f9143ec6b6ab168335061c6f5342d161642aec23ff119e28cac1c417e0eca1d7dc82fd084f07207cc5d34c7d8315f605c0e3dbf12c350e405f3f
+  checksum: 10c0/40342cfcc42e6668d54a67be59f07f355d52ed7715e19ae4a94346510d9b301018a8661ceb8765974f525099c6143794ad1ca7c10c50fab32b05ce6568909b98
   languageName: node
   linkType: hard
 
