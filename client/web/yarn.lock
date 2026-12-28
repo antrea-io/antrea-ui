@@ -3667,12 +3667,12 @@ __metadata:
   linkType: hard
 
 "jsdom-testing-mocks@npm:^1.13.1":
-  version: 1.16.0
-  resolution: "jsdom-testing-mocks@npm:1.16.0"
+  version: 1.17.0
+  resolution: "jsdom-testing-mocks@npm:1.17.0"
   dependencies:
     bezier-easing: "npm:^2.1.0"
     css-mediaquery: "npm:^0.1.2"
-  checksum: 10c0/68e07480c685cc6297d808fb6cdf21d249be4ebc942530ddb6f2a0ff2fce63d1b98a0e3b8f4cfc978919adc9ecfe3f9f192ff92ba77a6283dcff743d47c49afb
+  checksum: 10c0/7af8ce79c607e49e54bf203f5e3ad81a745ab54d6f689841387c988dd8215ed992ea649535f4dd975be9fa7df0f989bef1f72763a4edc6bff35dd2d648827193
   languageName: node
   linkType: hard
 
