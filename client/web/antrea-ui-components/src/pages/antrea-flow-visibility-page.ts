@@ -960,6 +960,7 @@ function textWidth(text: string, size: number): number { return text.length * si
 
 /** Updates a folded namespace's counters and denial colors without changing its geometry. */
 function syncNamespaceCounts(svg: SVGSVGElement, graph: GraphData) {
+    const counters: { text: SVGTextElement; hw: number }[] = [];
     d3.select(svg).selectAll<SVGGElement, D3Node>('g.node').filter(d => d.kind === 'namespace').each(function (d) {
         const node = graph.nodeMap.get(d.id);
         if (!node) return;
@@ -968,16 +969,22 @@ function syncNamespaceCounts(svg: SVGSVGElement, graph: GraphData) {
         const g = d3.select(this).select('g.node-body');
         const hasInternalDenials = (d.internal?.denied ?? 0) > 0 || d.internal?.historicalDenial;
         g.select('rect').style('stroke', hasInternalDenials ? EDGE_COLOR_VAR.drop : MAP_COLOR_VAR.nsHullStroke);
-        // Counters can grow without a layout change. Long rows use the whole second line.
-        const { hw } = nodeHalfSize(d);
-        const space = 2 * (hw - NODE_PADDING_X);
-        const estimated = textWidth(d.detail, 9);
-        const indent = Math.min(DISCLOSURE_TARGET, Math.max(0, space - estimated));
-        g.select('text.node-detail').text(d.detail)
-            .attr('x', -hw + NODE_PADDING_X + indent)
-            .attr('textLength', estimated > space ? space : null)
-            .style('fill', hasInternalDenials ? EDGE_COLOR_VAR.drop : MAP_COLOR_VAR.nodeNamespaceText);
+        const text = g.select<SVGTextElement>('text.node-detail').text(d.detail)
+            .attr('textLength', null)
+            .style('fill', hasInternalDenials ? EDGE_COLOR_VAR.drop : MAP_COLOR_VAR.nodeNamespaceText).node();
+        if (text) counters.push({ text, hw: nodeHalfSize(d).hw });
         d3.select(this).select('g.namespace-expand').attr('aria-description', d.detail);
+    });
+
+    // Clear old constraints above so the batched measurements read the natural widths.
+    const widths = counters.map(({ text }) => text.getComputedTextLength?.() || textWidth(text.textContent ?? '', 9));
+    counters.forEach(({ text, hw }, i) => {
+        // Counters can grow without a layout change. Long rows use the whole second line.
+        const space = 2 * (hw - NODE_PADDING_X);
+        const width = widths[i];
+        const indent = Math.min(DISCLOSURE_TARGET, Math.max(0, space - width));
+        text.setAttribute('x', String(-hw + NODE_PADDING_X + indent));
+        if (width > space) text.setAttribute('textLength', String(space));
     });
 }
 

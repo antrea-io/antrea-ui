@@ -7444,6 +7444,38 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
         expect(detail.getAttribute('x')).toBe(initialX);
     });
 
+    test('measures the natural width of all folded namespace counters before fitting them', async () => {
+        const { page, state } = await aggregate(['a', 'b'].map(namespace => makeFlow({
+            srcNs: namespace, dstNs: namespace, srcIP: namespace === 'a' ? '10.0.0.1' : '10.0.0.3',
+            ingressAction: NetworkPolicyRuleAction.Drop,
+        })));
+        const details = ['a', 'b'].map(namespace => foldedBody(page.shadowRoot!, namespace)
+            .querySelector<SVGTextElement>('text.node-detail')!);
+        const original = state._entries;
+        const long = '10,000 internal · 10,000 denied · 0 unprotected';
+        let expectedText = long;
+        details.forEach((detail, i) => Object.assign(detail, {
+            getComputedTextLength() {
+                for (const counter of details) {
+                    expect(counter.textContent).toBe(expectedText);
+                    expect(counter.hasAttribute('textLength')).toBe(false);
+                }
+                return detail.textContent === long ? [225, 201][i] : 150;
+            },
+        }));
+
+        state._entries = original.flatMap(entry => Array<FlowEntry>(10_000).fill(entry));
+        await page.updateComplete;
+        expect(details.map(detail => detail.getAttribute('textLength'))).toEqual(['212', null]);
+        expect(details.map(detail => detail.getAttribute('x'))).toEqual(['-106', '-95']);
+
+        expectedText = '1 internal · 1 denied · 0 unprotected';
+        state._entries = original;
+        await page.updateComplete;
+        expect(details.map(detail => detail.getAttribute('textLength'))).toEqual([null, null]);
+        expect(details.map(detail => detail.getAttribute('x'))).toEqual(['-82', '-82']);
+    });
+
     test('a counter-only update changes a folded namespace in place', async () => {
         const flow = makeFlow({ srcNs: 'a', dstNs: 'a' });
         const { page, state } = await aggregate([flow]);
