@@ -21,7 +21,9 @@ import { navigateTo, resetAccessSummary, SCOPE_CHANGE_EVENT, SCOPE_CHOSEN_EVENT 
 import type { AccessSummary } from '@antrea/ui-components';
 import { setAuthenticated, setupStore } from './store';
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
-import { FlowsRedirect, FlowVisibilityPage, HomeRedirect, OverviewPage, PluginPage, SummaryPage, SupportBundlePage } from './pages';
+import {
+    FlowsRedirect, FlowVisibilityPage, HomeRedirect, OverviewPage, PluginPage, SummaryPage, SupportBundlePage, TraceflowPage,
+} from './pages';
 import { getLastScope } from './lastScope';
 import { pluginNamespaceScope } from './pluginScope';
 import type { LandingPageTab } from './plugins';
@@ -162,6 +164,76 @@ describe('FlowVisibilityPage — flow sources', () => {
         renderWithSources([{ name: 'hist', capabilities: ['list'] }, { name: 'fa', capabilities: ['watch'] }]);
         await waitFor(() => expect(document.querySelector('antrea-flow-visibility-page')).not.toBeNull());
     });
+});
+
+test('the Traceflow route submits a trace and renders the redesigned result', async () => {
+    const summary: AccessSummary = {
+        username: 'alice',
+        groups: [],
+        clusterAdmin: false,
+        namespaces: [],
+        rules: {
+            resourceRules: [{ apiGroups: ['crd.antrea.io'], resources: ['traceflows'], verbs: ['create', 'get', 'delete'] }],
+            nonResourceRules: [],
+            incomplete: false,
+        },
+    };
+    const location = '/api/v1/traceflow/tf-test';
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/access-summary')) return Response.json(summary);
+        if (url === '/api/v1/traceflow' && init?.method === 'POST') {
+            return new Response(null, { status: 202, headers: { location } });
+        }
+        if (url === location + '/status') {
+            const response = Response.json({
+                status: {
+                    phase: 'Succeeded',
+                    results: [{ node: 'worker-a', observations: [
+                        { component: 'SpoofGuard', action: 'Forwarded' },
+                        { component: 'Forwarding', action: 'Delivered' },
+                    ] }],
+                },
+            });
+            Object.defineProperty(response, 'url', { value: location + '/result' });
+            return response;
+        }
+        if (url === location && init?.method === 'DELETE') return new Response(null, { status: 200 });
+        throw new Error(`Unexpected request to ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const store = setupStore({ session: 'authenticated' });
+    render(
+        <Provider store={store}>
+            <AccessProvider>
+                <MemoryRouter initialEntries={['/traceflow']}>
+                    <Routes><Route path="/traceflow" element={<TraceflowPage />} /></Routes>
+                </MemoryRouter>
+            </AccessProvider>
+        </Provider>,
+    );
+
+    const form = await waitFor(() => {
+        const form = document.querySelector('antrea-traceflow-page')?.shadowRoot?.querySelector('form');
+        if (!form) throw new Error('Traceflow form did not mount');
+        return form;
+    });
+    expect(form.querySelector('h2')?.textContent).toBe('Packet Information');
+    for (const [id, pod] of [['src', 'frontend'], ['dst', 'checkout']]) {
+        const input = form.querySelector<HTMLInputElement>(`#${id}`)!;
+        input.value = pod;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    form.requestSubmit();
+
+    const root = document.querySelector('antrea-traceflow-page')!.shadowRoot!;
+    await waitFor(() => expect(root.querySelector('svg.topology')).not.toBeNull());
+    expect(root.querySelector('tbody')?.textContent).toContain('Delivered');
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+    expect(JSON.parse(post![1]!.body as string).spec).toMatchObject({
+        source: { namespace: 'default', pod: 'frontend' },
+        destination: { namespace: 'default', pod: 'checkout' },
+    });
+    expect(fetchMock.mock.calls.some(([url, init]) => url === location && init?.method === 'DELETE')).toBe(true);
 });
 
 describe('SupportBundlePage — route guard', () => {
