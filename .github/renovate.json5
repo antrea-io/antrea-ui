@@ -51,8 +51,11 @@
 
   // Regenerate the npm lockfiles periodically. This is the only way transitive dependencies get
   // updated, including when they have security alerts.
+  // Automerging relies on CI, and on the package managers to enforce our minimum release age (see
+  // the lockFileMaintenance packageRule below).
   lockFileMaintenance: {
     enabled: true,
+    automerge: true,
   },
 
   packageRules: [
