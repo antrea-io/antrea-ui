@@ -17,7 +17,11 @@ import type { TemplateResult } from 'lit';
 import { state, query, property } from 'lit/decorators.js';
 import * as d3 from 'd3';
 import { busiestMapEdges } from '../lib/service-map-edges.js';
-import { reconcileMapNodes, clusterMapNodes, pinMapNodes, seedNamespaceTransition, separateFromNamespaces, nodeBounds, restoreMapPositions } from '../lib/service-map-layout.js';
+import {
+    captureMapDrop, clusterMapNodes, nodeBounds, pinMapNodes, reconcileMapNodes, restoreMapPositions,
+    seedNamespaceTransition, separateAfterMapDrops, separateFromNamespaces,
+} from '../lib/service-map-layout.js';
+import type { MapDrop, NamespaceSeparation } from '../lib/service-map-layout.js';
 import { loadNodeCardItems, type NodeCardProvider, type NodeSelection } from '../lib/node-card.js';
 import { pageStyles, pickerStyles } from '../lib/styles.js';
 import { SCOPE_ALL, scopeToValue, valueToScope } from '../lib/namespace-scope.js';
@@ -882,7 +886,8 @@ interface D3Link extends d3.SimulationLinkDatum<D3Node> {
 // A namespace boundary extends this far past its members, and has a header above them.
 const NAMESPACE_PADDING = 24;
 const NAMESPACE_HEADER = 18;
-// The clear space left between a namespace that has just expanded and what is moved aside.
+const NAMESPACE_BOUNDS_PADDING = { side: NAMESPACE_PADDING, top: NAMESPACE_PADDING + NAMESPACE_HEADER, bottom: NAMESPACE_PADDING };
+// The clear space left after moving objects aside for a namespace expansion or drop.
 const NAMESPACE_GAP = 40;
 
 const EDGE_STROKE_WIDTH = 2;
@@ -916,26 +921,32 @@ const LOCK_SIZE = 11;
 // a click, so a slightly jittery click on the background releases the kept highlights.
 const DRAG_CLICK_DISTANCE = 3;
 
+type MapDragEvent = d3.D3DragEvent<Element, unknown, unknown>;
+
 interface DragSlop {
-    start(event: d3.D3DragEvent<Element, unknown, unknown>): void;
-    end(event: d3.D3DragEvent<Element, unknown, unknown>): void;
+    readonly active: boolean;
+    clear(): void;
+    start(event: MapDragEvent): void;
+    end(event: MapDragEvent): void;
     /** The movement to apply for a drag event, or null while the gesture is still a click. Once
      * the pointer has left the click distance, the first movement includes the distance spent. */
-    travel(event: d3.D3DragEvent<Element, unknown, unknown>): { dx: number; dy: number } | null;
+    travel(event: MapDragEvent): { dx: number; dy: number } | null;
 }
 
 function newDragSlop(): DragSlop {
     // D3's clickDistance uses client pixels, while its drag coordinates already account for
     // the map zoom. Track the same screen distance, including the matching touch in a gesture.
-    const clientPoint = (event: d3.D3DragEvent<Element, unknown, unknown>) => {
+    const clientPoint = (event: MapDragEvent) => {
         const source = event.sourceEvent as MouseEvent | TouchEvent;
         return 'changedTouches' in source
             ? Array.from(source.changedTouches).find(touch => touch.identifier === event.identifier)!
             : source;
     };
     // One entry per active gesture, since touches can drag several nodes at once.
-    const gestures = new Map<unknown, { clientX: number; clientY: number; lastX: number; lastY: number; moved: boolean }>();
+    const gestures = new Map<string | number, { clientX: number; clientY: number; lastX: number; lastY: number; moved: boolean }>();
     return {
+        get active() { return gestures.size > 0; },
+        clear() { gestures.clear(); },
         start(event) {
             const { clientX, clientY } = clientPoint(event);
             gestures.set(event.identifier, { clientX, clientY, lastX: event.x, lastY: event.y, moved: false });
@@ -1695,42 +1706,41 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
     // Gesture callbacks use the latest draw function to include newly joined edges and labels.
     private _drawServiceMap: (() => void) | null = null;
     private _dragSlop = newDragSlop();
-    private _namespaceSlop = newDragSlop();
+    private _dragStarts = new Map<string | number, { drop: MapDrop; order: number }>();
+    private _pendingDrops: { drop: MapDrop; order: number }[] = [];
+    private _dropOrder = 0;
     private _originalPositions = new Map<string, { x: number; y: number }>();
     private _mapDrag = d3.drag<SVGGElement, D3Node>()
         .clickDistance(DRAG_CLICK_DISTANCE)
         .on('start', event => this._dragSlop.start(event))
-        .on('end', event => this._dragSlop.end(event))
+        .on('end', event => this._endMapDrag(event))
         .on('drag', (event, d) => {
             // Presses, touch taps and pointer jitter must not create drag pins or retain
             // temporary layout pins. The same distance decides whether D3 suppresses the click.
             if (!this._dragSlop.travel(event)) return;
-            this._rememberPosition(d);
-            this._settlePinned.delete(d);
-            d.userPinned = true;
-            d.x = d.fx = event.x; d.y = d.fy = event.y;
-            d.vx = 0; d.vy = 0;
+            const nodes = this._simulation?.nodes() ?? [];
+            if (!nodes.includes(d) || (d.x === event.x && d.y === event.y)) return;
+            if (this._clusterWide && !this._dragStarts.has(event.identifier)) {
+                const boundary = inNamespaceHull(d);
+                this._recordMapDrag(event, boundary ? this._namespaceMembers(nodes, d.namespace) : [d], d);
+            }
+            this._moveDraggedNode(d, event.x, event.y);
             this._drawServiceMap?.();
         });
     private _namespaceDrag = d3.drag<SVGGElement, [string, D3Node[]]>()
         .subject(event => ({ x: event.x, y: event.y }))
         .clickDistance(DRAG_CLICK_DISTANCE)
-        .on('start', event => this._namespaceSlop.start(event))
-        .on('end', event => this._namespaceSlop.end(event))
+        .on('start', event => this._dragSlop.start(event))
+        .on('end', event => this._endMapDrag(event))
         .on('drag', (event, [namespace]) => {
-            const travel = this._namespaceSlop.travel(event);
+            const travel = this._dragSlop.travel(event);
             if (!travel) return;
             // Read current members so a stream update during the gesture does not leave a
             // newly joined workload behind. D3's deltas already account for the map zoom.
-            for (const node of this._simulation?.nodes() ?? []) {
-                if (!inNamespaceHull(node) || node.namespace !== namespace) continue;
-                this._rememberPosition(node);
-                this._settlePinned.delete(node);
-                node.userPinned = true;
-                node.x = node.fx = (node.x ?? 0) + travel.dx;
-                node.y = node.fy = (node.y ?? 0) + travel.dy;
-                node.vx = 0; node.vy = 0;
-            }
+            const members = this._namespaceMembers(this._simulation?.nodes() ?? [], namespace);
+            if (!members.length) return;
+            if (!this._dragStarts.has(event.identifier)) this._recordMapDrag(event, members);
+            for (const n of members) this._moveDraggedNode(n, (n.x ?? 0) + travel.dx, (n.y ?? 0) + travel.dy);
             this._drawServiceMap?.();
         });
     // The SVG is recreated when returning from the list. Retain the user's viewport here,
@@ -1832,6 +1842,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         const observedNs = clusterWide ? '' : value;
         if (clusterWide === this._clusterWide && observedNs === this._observedNs) return;
         this._closeNodeCard();
+        this._clearMapDrags();
         this._clusterWide = clusterWide;
         this._observedNs = observedNs;
         // The open filter menu lists the old scope's names, which the new scope does not offer.
@@ -1879,6 +1890,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         // which a reattached element still has.
         this._filterKey = '';
         this._simulation?.stop();
+        this._clearMapDrags();
         this._mapLayoutSnapshot?.remove();
         this._mapLayoutSnapshot = null;
         this._ro?.disconnect();
@@ -1975,6 +1987,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         // Leaving the map or clearing its scope removes the SVG; stop work on the detached DOM.
         if (mapVisibilityChanged && (this.viewMode !== 'map' || !this._scope)) {
             this._simulation?.stop();
+            // Only active gestures belong to the old SVG. Released drops stay with the layout.
+            this._cancelMapGestures();
+            this._applyMapSeparation(this._simulation?.nodes() ?? []);
             this._mapLayoutSnapshot?.remove();
             this._mapLayoutSnapshot = null;
             this._ro?.disconnect();
@@ -2361,6 +2376,69 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             });
     }
 
+    private _namespaceMinWidth = (namespace: string) =>
+        textWidth(namespace, 10) + 24 + (this._clusterWide ? DISCLOSURE_TARGET : 0);
+
+    private _namespaceSeparation: NamespaceSeparation<D3Node> = {
+        inBoundary: inNamespaceHull, halfSize: nodeHalfSize, gap: NAMESPACE_GAP,
+        padding: NAMESPACE_BOUNDS_PADDING, minBoundaryWidth: this._namespaceMinWidth,
+        beforeMove: node => this._rememberPosition(node),
+    };
+
+    private _namespaceMembers(nodes: D3Node[], namespace: string): D3Node[] {
+        return nodes.filter(node => inNamespaceHull(node) && node.namespace === namespace);
+    }
+
+    private _recordMapDrag(event: MapDragEvent, members: D3Node[], member?: D3Node) {
+        const drop = captureMapDrop(members, this._namespaceSeparation, member);
+        this._dragStarts.set(event.identifier, { drop, order: this._dropOrder++ });
+    }
+
+    private _moveDraggedNode(node: D3Node, x: number, y: number) {
+        this._rememberPosition(node);
+        this._settlePinned.delete(node);
+        node.userPinned = true;
+        node.x = node.fx = x; node.y = node.fy = y;
+        node.vx = 0; node.vy = 0;
+    }
+
+    private _endMapDrag(event: MapDragEvent) {
+        this._dragSlop.end(event);
+        const start = this._dragStarts.get(event.identifier);
+        this._dragStarts.delete(event.identifier);
+        if (start && (event.sourceEvent as Event).type !== 'touchcancel') this._pendingDrops.push(start);
+        if (this._applyMapSeparation(this._simulation?.nodes() ?? [])) this._drawServiceMap?.();
+    }
+
+    private _applyMapSeparation(nodes: D3Node[]): boolean {
+        // Namespace expansion also checks pairs outside the expanded boundary. Wait until a
+        // drag has its final position so passing over a neighbour cannot move it aside.
+        if (this._mapLayoutPending || this._dragSlop.active) return false;
+        // Resolve drops first. Expansion can push a covered neighbour just to the boundary's
+        // edge, hiding the overlap that calls for the full drop clearance.
+        let moved = false;
+        if (this._pendingDrops.length) {
+            const drops = this._pendingDrops.sort((a, b) => a.order - b.order).map(entry => entry.drop);
+            this._pendingDrops = [];
+            moved = separateAfterMapDrops(nodes, drops, this._namespaceSeparation);
+        }
+        if (!this._expandingNamespaces.size) return moved;
+        separateFromNamespaces(nodes, this._expandingNamespaces, this._namespaceSeparation);
+        this._expandingNamespaces.clear();
+        return true;
+    }
+
+    private _cancelMapGestures() {
+        this._dragSlop.clear();
+        this._dragStarts.clear();
+    }
+
+    private _clearMapDrags() {
+        this._cancelMapGestures();
+        this._pendingDrops = [];
+        this._dropOrder = 0;
+    }
+
     private _rememberPosition(node: D3Node) {
         // Expanded workloads fold back into their namespace when the user resets the map.
         if (this._clusterWide && inNamespaceHull(node)) return;
@@ -2380,6 +2458,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._closeNodeCard();
         this._hideTooltip();
         this._expandingNamespaces.clear();
+        this._clearMapDrags();
         this._expandedNamespaces = new Set();
     }
 
@@ -2636,8 +2715,6 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         if (newViewport) d3svg.call(zoom.transform, transform);
 
         // Namespace boundaries
-        const namespaceMinWidth = (namespace: string) => textWidth(namespace, 10) + 24 + (this._clusterWide ? DISCLOSURE_TARGET : 0);
-        const namespacePadding = { side: NAMESPACE_PADDING, top: NAMESPACE_PADDING + NAMESPACE_HEADER, bottom: NAMESPACE_PADDING };
         const nsMap = new Map<string, D3Node[]>();
         for (const n of d3Nodes) {
             if (!inNamespaceHull(n)) continue;
@@ -2754,7 +2831,7 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         if (this._clusterWide) headers.call(this._namespaceDrag);
         else headers.on('.drag', null);
         headers.selectAll('rect').data(d => this._clusterWide ? [d] : []).join('rect')
-            .attr('width', d => namespaceMinWidth(d[0]) - 12).attr('height', DISCLOSURE_TARGET).attr('fill', 'transparent');
+            .attr('width', d => this._namespaceMinWidth(d[0]) - 12).attr('height', DISCLOSURE_TARGET).attr('fill', 'transparent');
         headers.selectAll('path').data(d => this._clusterWide ? [d] : []).join('path')
             .attr('d', DISCLOSURE_TRIANGLE).attr('transform', 'translate(10,12) rotate(90)').style('fill', MAP_COLOR_VAR.nodeStroke);
         headers.selectAll('text').data(d => [d]).join('text')
@@ -2826,7 +2903,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
                 d.serviceOnly, d.hideNamespace]);
             if (g.attr('data-appearance') === appearance) return;
             g.attr('data-appearance', appearance);
-            g.selectAll('*').remove();
+            // A touch keeps its original target until release. Update Service and workload
+            // glyphs in place so touchend still bubbles to the node's drag listener.
+            if (d.kind !== 'workload') g.selectAll('*').remove();
             if (d.kind === 'external' || d.kind === 'undisclosed') {
                 const { hw: radius } = nodeHalfSize(d);
                 const stroke = d.kind === 'external' ? MAP_COLOR_VAR.externalStroke : MAP_COLOR_VAR.undisclosedStroke;
@@ -2871,11 +2950,14 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             // rounded rectangle. Same bounding box, so collision and hulls need no case; edges get
             // one in nodeBoundary, because they end on the curve.
             const rx = d.serviceOnly ? hh : NODE_RX;
-            g.append('rect').attr('x', -hw).attr('y', -hh).attr('width', hw * 2).attr('height', hh * 2).attr('rx', rx).attr('ry', rx).style('fill', MAP_COLOR_VAR.nodeFill).style('stroke', MAP_COLOR_VAR.nodeStroke).attr('stroke-width', 1.5);
-            g.append('text').text(d.shortName).attr('dy', d.hideNamespace ? 0 : -3)
-                .attr('dominant-baseline', d.hideNamespace ? 'central' : null)
-                .attr('text-anchor', 'middle').style('fill', MAP_COLOR_VAR.nodeText).attr('font-size', '12px').attr('font-weight', '600');
-            if (!d.hideNamespace) g.append('text').text(d.detail).attr('dy', 13).attr('text-anchor', 'middle').style('fill', MAP_COLOR_VAR.nodeNamespaceText).attr('font-size', '9px');
+            g.selectAll('rect').data([d]).join('rect')
+                .attr('x', -hw).attr('y', -hh).attr('width', hw * 2).attr('height', hh * 2).attr('rx', rx).attr('ry', rx)
+                .style('fill', MAP_COLOR_VAR.nodeFill).style('stroke', MAP_COLOR_VAR.nodeStroke).attr('stroke-width', 1.5);
+            g.selectAll('text').data(d.hideNamespace ? [d.shortName] : [d.shortName, d.detail]).join('text')
+                .text(label => label).attr('dy', (_, i) => i ? 13 : d.hideNamespace ? 0 : -3)
+                .attr('dominant-baseline', d.hideNamespace ? 'central' : null).attr('text-anchor', 'middle')
+                .style('fill', (_, i) => i ? MAP_COLOR_VAR.nodeNamespaceText : MAP_COLOR_VAR.nodeText)
+                .attr('font-size', (_, i) => i ? '9px' : '12px').attr('font-weight', (_, i) => i ? null : '600');
         });
 
         // Measure newly drawn titles together, before writing any lengths or starting the simulation.
@@ -2937,14 +3019,16 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         this._applyMapHighlight = applyHighlight;
         applyHighlight(highlightedNodes, shownEdges);
 
-        function updateHulls() {
+        const updateHulls = () => {
             for (const { namespace, nodes, boundary, header } of nsGroups) {
-                const { left, top, right, bottom } = nodeBounds(nodes, nodeHalfSize, namespacePadding, namespaceMinWidth(namespace));
+                const { left, top, right, bottom } = nodeBounds(
+                    nodes, nodeHalfSize, NAMESPACE_BOUNDS_PADDING, this._namespaceMinWidth(namespace),
+                );
                 boundary.attr('x', left).attr('y', top)
                     .attr('width', right - left).attr('height', bottom - top);
                 header.attr('transform', `translate(${left + 8},${top + 2})`);
             }
-        }
+        };
 
         const shownLabels = () => edgeLabelGroups.filter(function () { return this.getAttribute('display') !== 'none'; });
         const placeLabels = (groups: d3.Selection<SVGGElement, D3Link, SVGGElement, null>, nodeIndex: NodeIndex) => {
@@ -2983,17 +3067,10 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
         };
         this._drawServiceMap = draw;
         const finishLayout = () => {
-            if (this._expandingNamespaces.size) {
-                separateFromNamespaces<D3Node>(d3Nodes, this._expandingNamespaces, {
-                    inBoundary: inNamespaceHull, halfSize: nodeHalfSize, gap: NAMESPACE_GAP,
-                    padding: namespacePadding, minBoundaryWidth: namespaceMinWidth,
-                    beforeMove: node => this._rememberPosition(node),
-                });
-                this._expandingNamespaces.clear();
-            }
             this._mapLayoutPending = false;
             this._mapLayoutFull = false;
             this._mapLayoutStatic = false;
+            this._applyMapSeparation(d3Nodes);
             for (const n of this._settlePinned) { n.fx = null; n.fy = null; }
             this._settlePinned.clear();
             draw();
@@ -3066,9 +3143,9 @@ export class AntreaFlowVisibilityPage extends SessionAwarePage {
             simulation.stop();
             finishLayout();
         } else if (settling.size && !resetPositions) {
-            // Batches arriving during a hidden layout must let it cool so the map becomes interactive.
+            // Let hidden layouts and layouts with queued drops finish even under steady arrivals.
             if (full && initial) simulation.alpha(1);
-            else if (namespaceTransition || !this._mapLayoutStatic || !continuingLayout) simulation.alpha(0.15);
+            else if (namespaceTransition || !continuingLayout || (!this._mapLayoutStatic && !this._pendingDrops.length)) simulation.alpha(0.15);
             this._mapLayoutPending = true;
             this._mapLayoutFull = full;
             this._mapLayoutStatic = this._mapLayoutStatic || full || namespaceTransition;

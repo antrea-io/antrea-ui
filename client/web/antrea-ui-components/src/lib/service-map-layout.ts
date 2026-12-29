@@ -188,6 +188,19 @@ function nearestFree(value: number, blocked: [number, number][]): number {
     return value - lower < upper - value ? lower : upper;
 }
 
+function overlaps(a: Rect, b: Rect): boolean {
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+function freeAxisTranslations(box: Rect, occupied: Iterable<Rect>, gap = 0) {
+    const horizontal: [number, number][] = [], vertical: [number, number][] = [];
+    for (const r of occupied) {
+        if (r.top < box.bottom && r.bottom > box.top) horizontal.push([r.left - box.right - gap, r.right - box.left + gap]);
+        if (r.left < box.right && r.right > box.left) vertical.push([r.top - box.bottom - gap, r.bottom - box.top + gap]);
+    }
+    return { dx: nearestFree(0, horizontal), dy: nearestFree(0, vertical) };
+}
+
 /** Keep current nodes in place while restoring positions changed by the user. Reserve
  * available original positions first, so one displaced node cannot take another's place.
  */
@@ -204,24 +217,141 @@ export function restoreMapPositions<N extends PositionedNode>(
         n.x = original.x; n.y = original.y;
         n.vx = 0; n.vy = 0;
         const box = bounds(n);
-        if (occupied.some(r => r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top)) {
+        if (occupied.some(r => overlaps(r, box))) {
             displaced.push(n);
         } else {
             occupied.push(box);
         }
     }
     for (const n of displaced) {
-        const box = bounds(n);
-        const horizontal: [number, number][] = [], vertical: [number, number][] = [];
-        for (const r of occupied) {
-            if (r.top < box.bottom && r.bottom > box.top) horizontal.push([r.left - box.right - 1, r.right - box.left + 1]);
-            if (r.left < box.right && r.right > box.left) vertical.push([r.top - box.bottom - 1, r.bottom - box.top + 1]);
-        }
-        const dx = nearestFree(0, horizontal), dy = nearestFree(0, vertical);
+        const { dx, dy } = freeAxisTranslations(bounds(n), occupied, 1);
         if (Math.abs(dx) < Math.abs(dy)) n.x = n.x! + dx;
         else n.y = n.y! + dy;
         occupied.push(bounds(n));
     }
+}
+
+function unitKey(node: NamespaceNode, boundary: boolean): string {
+    return boundary ? `namespace:${node.namespace}` : `node:${node.id}`;
+}
+
+function namespaceUnits<N extends NamespaceNode>(nodes: N[], inBoundary: (node: N) => boolean): Map<string, N[]> {
+    const units = new Map<string, N[]>();
+    for (const node of nodes) {
+        const key = unitKey(node, inBoundary(node));
+        const members = units.get(key);
+        if (members) members.push(node); else units.set(key, [node]);
+    }
+    return units;
+}
+
+function unitBounds<N extends NamespaceNode>(members: readonly N[], boundary: boolean, options: NamespaceSeparation<N>): Rect {
+    return nodeBounds(members, options.halfSize, boundary ? options.padding : undefined,
+        boundary ? options.minBoundaryWidth?.(members[0].namespace) : undefined);
+}
+
+function translate<N extends NamespaceNode>(members: N[], dx: number, dy: number, beforeMove?: (node: N) => void) {
+    for (const n of members) {
+        beforeMove?.(n);
+        n.x = (n.x ?? 0) + dx; n.y = (n.y ?? 0) + dy;
+        n.vx = 0; n.vy = 0;
+        if (n.fx != null) n.fx += dx;
+        if (n.fy != null) n.fy += dy;
+    }
+}
+
+function inflate(r: Rect, by: number): Rect {
+    return { left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by };
+}
+
+/** MapDrop records the affected object's bounds before a gesture first moved it. */
+export interface MapDrop {
+    key: string;
+    original: Rect;
+    // Reconciliation retains object identity only while a node remains on the map.
+    targets: ReadonlySet<NamespaceNode>;
+}
+
+/** captureMapDrop records the bounds of a standalone node or a namespace's current members. */
+export function captureMapDrop<N extends NamespaceNode>(
+    members: readonly N[], options: NamespaceSeparation<N>, member?: N,
+): MapDrop {
+    const node = members[0];
+    const boundary = options.inBoundary(node);
+    return {
+        key: unitKey(node, boundary),
+        original: unitBounds(members, boundary, options),
+        targets: new Set(member ? [member] : members),
+    };
+}
+
+// The intersection must include positive area that the object did not cover before its move.
+function newlyOverlaps(before: Rect, after: Rect, other: Rect): boolean {
+    return overlaps(after, other) && (Math.max(after.left, other.left) < before.left ||
+        Math.min(after.right, other.right) > before.right || Math.max(after.top, other.top) < before.top ||
+        Math.min(after.bottom, other.bottom) > before.bottom);
+}
+
+/** separateAfterMapDrops clears collisions caused by drops and the resulting translations.
+ * Drops are ordered by their first movement so repeated drops use the earliest original bounds.
+ */
+export function separateAfterMapDrops<N extends NamespaceNode>(
+    nodes: N[], drops: readonly MapDrop[], options: NamespaceSeparation<N>,
+): boolean {
+    const units = namespaceUnits(nodes, options.inBoundary);
+    const rects = new Map<string, Rect>();
+    const reserved = new Map<string, Rect>();
+    for (const [key, members] of units) {
+        const rect = unitBounds(members, key.startsWith('namespace:'), options);
+        rects.set(key, rect);
+        if (members.some(n => n.userPinned)) reserved.set(key, rect);
+    }
+    const originals = new Map<string, Rect>();
+    for (const { key, original, targets } of drops) {
+        const members = units.get(key);
+        if (!members?.some(n => targets.has(n))) continue;
+        if (!originals.has(key)) originals.set(key, original);
+        reserved.set(key, rects.get(key)!);
+    }
+
+    const direct = new Map<string, Set<string>>();
+    for (const [dropKey, original] of originals) {
+        const dropped = rects.get(dropKey)!;
+        for (const [key, rect] of rects) {
+            if (reserved.has(key) || !(dropKey.startsWith('namespace:') || key.startsWith('namespace:')) ||
+                !newlyOverlaps(original, dropped, rect)) continue;
+            const collidingDrops = direct.get(key) ?? new Set<string>();
+            collidingDrops.add(dropKey);
+            direct.set(key, collidingDrops);
+        }
+    }
+
+    const queue = [...direct.keys()].sort();
+    const queued = new Set(queue);
+    const moves = new Map<string, { dx: number; dy: number }>();
+    for (const key of queue) {
+        const before = rects.get(key)!;
+        const collidingDrops = direct.get(key);
+        const obstacles = [...reserved].map(([obstacle, rect]) =>
+            collidingDrops?.has(obstacle) ? inflate(rect, options.gap) : rect,
+        );
+        let { dx, dy } = freeAxisTranslations(before, obstacles);
+        if (Math.abs(dx) <= Math.abs(dy)) dy = 0;
+        else dx = 0;
+        const after = { left: before.left + dx, top: before.top + dy, right: before.right + dx, bottom: before.bottom + dy };
+        reserved.set(key, after);
+        moves.set(key, { dx, dy });
+
+        const next: string[] = [];
+        for (const [otherKey, rect] of rects) {
+            if (reserved.has(otherKey) || queued.has(otherKey) || !newlyOverlaps(before, after, rect)) continue;
+            next.push(otherKey);
+            queued.add(otherKey);
+        }
+        queue.push(...next.sort());
+    }
+    for (const [key, { dx, dy }] of moves) translate(units.get(key)!, dx, dy, options.beforeMove);
+    return moves.size > 0;
 }
 
 /** Moves what an expanded namespace's boundary now covers out of its way. Whatever is not a member
@@ -233,20 +363,13 @@ export function restoreMapPositions<N extends PositionedNode>(
 export function separateFromNamespaces<N extends NamespaceNode>(
     nodes: N[], expanded: ReadonlySet<string>, options: NamespaceSeparation<N>,
 ): void {
-    const { inBoundary, halfSize, padding, gap } = options;
-    const units = new Map<string, N[]>();
-    for (const node of nodes) {
-        const key = inBoundary(node) ? `namespace:${node.namespace}` : `node:${node.id}`;
-        const members = units.get(key);
-        if (members) members.push(node); else units.set(key, [node]);
-    }
+    const { inBoundary, gap } = options;
+    const units = namespaceUnits(nodes, inBoundary);
     const rects = new Map<string, Rect>();
     const rectOf = (key: string, members: N[]): Rect => {
         const cached = rects.get(key);
         if (cached) return cached;
-        const boundary = key.startsWith('namespace:');
-        const rect = nodeBounds(members, halfSize, boundary ? padding : undefined,
-            boundary ? options.minBoundaryWidth?.(members[0].namespace) : undefined);
+        const rect = unitBounds(members, key.startsWith('namespace:'), options);
         rects.set(key, rect);
         return rect;
     };
@@ -254,28 +377,20 @@ export function separateFromNamespaces<N extends NamespaceNode>(
     const movable = [...units].filter(([key]) => !fixed.some(([k]) => k === key));
     const shift = (key: string, members: N[], dx: number, dy: number) => {
         rects.delete(key);
-        for (const n of members) {
-            options.beforeMove?.(n);
-            n.x = (n.x ?? 0) + dx; n.y = (n.y ?? 0) + dy;
-            n.vx = 0; n.vy = 0;
-            if (n.fx != null) n.fx += dx;
-            if (n.fy != null) n.fy += dy;
-        }
+        translate(members, dx, dy, options.beforeMove);
     };
     const pinned = (members: N[]) => members.some(n => n.userPinned);
     // The shortest translation that takes a clear of b, or null when they do not overlap.
     // Measure to the far edge even when one box contains the other: their intersection's
     // width or height would leave the inner box inside the outer one.
     const clearance = (a: Rect, b: Rect): { dx: number; dy: number } | null => {
-        if (a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom) return null;
+        if (!overlaps(a, b)) return null;
         const ax = (a.left + a.right) / 2, bx = (b.left + b.right) / 2;
         const ay = (a.top + a.bottom) / 2, by = (b.top + b.bottom) / 2;
         const dx = ax >= bx ? b.right - a.left : b.left - a.right;
         const dy = ay >= by ? b.bottom - a.top : b.top - a.bottom;
         return Math.abs(dx) < Math.abs(dy) ? { dx, dy: 0 } : { dx: 0, dy };
     };
-    const inflate = (r: Rect, by: number): Rect =>
-        ({ left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by });
     for (let pass = 0; pass < 8; pass++) {
         let moved = false;
         for (const [anchorKey, anchorMembers] of fixed) {

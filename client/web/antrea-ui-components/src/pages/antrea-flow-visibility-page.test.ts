@@ -7541,6 +7541,227 @@ describe('AntreaFlowVisibilityPage — namespace aggregation', () => {
             target.dispatchEvent(mouse('click', ...to));
         };
 
+        async function dropFixture() {
+            const flows = [
+                makeFlow({ srcNs: 'a', dstNs: 'b' }),
+                makeFlow({ srcNs: 'a', dstNs: 'c', srcPod: 'sibling-abc12', srcIP: '10.0.0.3' }),
+            ];
+            const { page, state } = await aggregate(flows);
+            const simulation = state._simulation;
+            const settle = () => simulation.stop().on('end')!.call(simulation);
+            const setPositions = () => {
+                for (const node of simulation.nodes() as D3Node[]) {
+                    node.x = node.namespace === 'a' ? 0 : node.namespace === 'b' ? 500 : 1500;
+                    node.y = 0;
+                }
+                settle();
+            };
+            setPositions();
+            state._toggleNamespace('a');
+            await page.updateComplete;
+            setPositions();
+            await page.updateComplete;
+            const root = page.shadowRoot!;
+            const nodes = simulation.nodes() as D3Node[];
+            const members = nodes.filter(n => n.namespace === 'a');
+            const folded = nodes.find(n => n.namespace === 'b')!;
+            const group = root.querySelector('.namespace-boundary')!;
+            const addFlow = async (flow = makeFlow({ srcNs: 'a', dstNs: 'd', dstPort: 8080 })) => {
+                const store = new FlowStore();
+                flows.push(flow);
+                store.upsertBatch(flows);
+                state._entries = store.getAll();
+                await page.updateComplete;
+                simulation.stop();
+                expect(state._mapLayoutPending).toBe(true);
+            };
+            return { page, state, simulation, settle, root, members, folded, group, addFlow };
+        }
+
+        const touch = (target: Element, type: string, identifier: number, clientX: number, clientY: number) => {
+            const contact = { identifier, target, clientX, clientY } as Touch;
+            const active = type === 'touchend' || type === 'touchcancel' ? [] : [contact];
+            target.dispatchEvent(new TouchEvent(type, {
+                bubbles: true, cancelable: true, touches: active, targetTouches: active, changedTouches: [contact],
+            }));
+        };
+
+        test('moves a covered folded namespace only after release and restores its position on reset', async () => {
+            const { page, root, simulation, members, folded, group, settle } = await dropFixture();
+            const restart = vi.spyOn(simulation, 'restart');
+            group.dispatchEvent(mouse('mousedown', 40, 50));
+            window.dispatchEvent(mouse('mousemove', 540, 50));
+            expect(members.map(n => [n.x, n.y])).toEqual([[500, 0], [500, 0]]);
+            expect([folded.x, folded.y]).toEqual([500, 0]);
+            window.dispatchEvent(mouse('mouseup', 540, 50));
+            expect(members.map(n => [n.x, n.y])).toEqual([[500, 0], [500, 0]]);
+            expect(folded.x).toBe(500);
+            expect(folded.y).toBeGreaterThan(60);
+            expect(folded.userPinned).toBeUndefined();
+            expect(restart).not.toHaveBeenCalled();
+            restart.mockRestore();
+
+            await vi.advanceTimersByTimeAsync(0);
+            root.querySelector<HTMLButtonElement>('[aria-label="Reset map"]')!.click();
+            await page.updateComplete;
+            settle();
+            expect([folded.x, folded.y]).toEqual([500, 0]);
+        });
+
+        test('uses the entire boundary after moving one member, including space between members', async () => {
+            const { root, members, folded } = await dropFixture();
+            const [dragged, sibling] = members;
+            const target = [...root.querySelectorAll('.nodes .node')].find(el => d3.select(el).datum() === dragged)!;
+            press(target, [1040, 50]);
+            expect([dragged.x, dragged.y, sibling.x, sibling.y]).toEqual([1000, 0, 0, 0]);
+            expect(folded.x).toBe(500);
+            expect(folded.y).toBeGreaterThan(60);
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        test('dragging through a folded namespace and back to the origin leaves it in place', async () => {
+            const { folded, group, members } = await dropFixture();
+            group.dispatchEvent(mouse('mousedown', 40, 50));
+            window.dispatchEvent(mouse('mousemove', 540, 50));
+            expect(members.map(n => n.x)).toEqual([500, 500]);
+            window.dispatchEvent(mouse('mousemove', 40, 50));
+            window.dispatchEvent(mouse('mouseup', 40, 50));
+            expect(members.map(n => n.x)).toEqual([0, 0]);
+            expect([folded.x, folded.y]).toEqual([500, 0]);
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        test.each([0.5, 2])('touch jitter below the client-pixel threshold preserves the map at zoom %s', async scale => {
+            vi.stubGlobal('navigator', { maxTouchPoints: 1 });
+            const { page, root, members, folded, group } = await dropFixture();
+            const svg = root.querySelector<SVGSVGElement>('#graph-svg')!;
+            const zoom = (page as unknown as { _mapZoom: d3.ZoomBehavior<SVGSVGElement, unknown> })._mapZoom;
+            d3.select(svg).call(zoom.transform, d3.zoomIdentity.scale(scale));
+            Object.defineProperty(svg, 'createSVGPoint', { value: () => ({
+                x: 0, y: 0,
+                matrixTransform(matrix: { a: number; d: number }) { return { x: this.x * matrix.a, y: this.y * matrix.d }; },
+            }) });
+            Object.defineProperty(group.parentElement!.parentElement, 'getScreenCTM', { value: () => ({
+                inverse: () => ({ a: 1 / scale, d: 1 / scale }),
+            }) });
+            touch(group, 'touchstart', 1, 40, 50);
+            touch(group, 'touchmove', 1, 42, 50);
+            touch(group, 'touchend', 1, 42, 50);
+            expect(members.map(n => [n.x, n.y, n.userPinned])).toEqual([[0, 0, undefined], [0, 0, undefined]]);
+            expect([folded.x, folded.y]).toEqual([500, 0]);
+        });
+
+        test.each(['touchend', 'touchcancel'])('waits for concurrent touches ending in %s before separating', async end => {
+            vi.stubGlobal('navigator', { maxTouchPoints: 1 });
+            const { root, members, folded, group } = await dropFixture();
+            const second = foldedBody(root, 'c');
+            touch(group, 'touchstart', 1, 40, 50);
+            touch(second, 'touchstart', 2, 40, 50);
+            touch(group, 'touchmove', 1, 540, 50);
+            touch(second, 'touchmove', 2, -960, 50);
+            touch(group, end, 1, 540, 50);
+            expect([folded.x, folded.y]).toEqual([500, 0]);
+            touch(second, 'touchend', 2, -960, 50);
+
+            expect(members.map(n => n.x)).toEqual([500, 500]);
+            expect((d3.select(second.closest('.node')).datum() as D3Node).x).toBe(500);
+            expect(folded.y).toBe(end === 'touchend' ? 112 : 0);
+        });
+
+        test.each(['rect', 'text'])('releasing a touch on a Service %s separates the drop after it becomes a workload', async glyph => {
+            vi.stubGlobal('navigator', { maxTouchPoints: 1 });
+            const { root, simulation, folded, addFlow, settle } = await dropFixture();
+            await addFlow(makeFlow({ srcNs: 'b', dstNs: 'a', destService: 'a/xsvc:http', dstPort: 8080 }));
+            const service = (simulation.nodes() as D3Node[]).find(n => n.serviceOnly)!;
+            service.x = service.y = 0;
+            settle();
+            const target = [...root.querySelectorAll('.nodes .node')].find(el => d3.select(el).datum() === service)!
+                .querySelector(glyph)!;
+            touch(target, 'touchstart', 1, 40, 50);
+            touch(target, 'touchmove', 1, 1040, 50);
+            await addFlow(makeFlow({ srcNs: 'd', dstNs: 'a', dstPod: 'xsvc-abc12', dstIP: '10.1.0.9' }));
+            expect(service.serviceOnly).toBe(false);
+            settle();
+            expect([folded.x, folded.y]).toEqual([500, 0]);
+            touch(target, 'touchend', 1, 1040, 50);
+            expect([folded.x, folded.y]).toEqual([500, 112]);
+        });
+
+        test.each([40, 540])('defers a concurrent namespace expansion until release at x=%s', async x => {
+            const { page, state, simulation, group, folded, addFlow, settle } = await dropFixture();
+            state._toggleNamespace('c');
+            await page.updateComplete;
+            settle();
+            await page.updateComplete;
+            group.dispatchEvent(mouse('mousedown', 40, 50));
+            window.dispatchEvent(mouse('mousemove', 540, 50));
+            await addFlow(makeFlow({ srcNs: 'c', srcPod: 'late-abc12', srcIP: '10.0.0.4', dstNs: 'd' }));
+            const peer = (simulation.nodes() as D3Node[]).find(n => n.namespace === 'd')!;
+            peer.x = 1500;
+            peer.y = 0;
+            settle();
+            expect([folded.x, folded.y]).toEqual([500, 0]);
+            if (x === 40) window.dispatchEvent(mouse('mousemove', x, 50));
+            window.dispatchEvent(mouse('mouseup', x, 50));
+            expect([folded.x, folded.y]).toEqual([500, x === 40 ? 0 : 112]);
+            expect([peer.x, peer.y]).not.toEqual([1500, 0]);
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        test('a queued drop can settle while new nodes keep arriving', async () => {
+            const { simulation, folded, group, addFlow, settle } = await dropFixture();
+            await addFlow();
+            press(group, [540, 50]);
+            expect([folded.x, folded.y]).toEqual([500, 0]);
+            for (const [i, dstNs] of ['e', 'f'].entries()) {
+                simulation.tick(80);
+                await addFlow(makeFlow({ srcNs: 'a', dstNs, dstPort: 8081 + i }));
+            }
+            simulation.tick(80);
+            expect(simulation.alpha()).toBeLessThan(simulation.alphaMin());
+            settle();
+            expect([folded.x, folded.y, folded.fx, folded.fy]).toEqual([500, 112, null, null]);
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        test.each(['settle', 'collapse', 'reset', 'list view'])('handles a release during a stream layout followed by %s', async action => {
+            const { page, state, root, folded, group, addFlow, settle } = await dropFixture();
+            group.dispatchEvent(mouse('mousedown', 40, 50));
+            window.dispatchEvent(mouse('mousemove', 540, 50));
+            await addFlow();
+            window.dispatchEvent(mouse('mouseup', 540, 50));
+            expect([folded.x, folded.y, folded.fx, folded.fy]).toEqual([500, 0, 500, 0]);
+            await vi.advanceTimersByTimeAsync(0);
+            if (action === 'collapse') state._toggleNamespace('a');
+            if (action === 'reset') root.querySelector<HTMLButtonElement>('[aria-label="Reset map"]')!.click();
+            if (action === 'list view') {
+                page.viewMode = 'list';
+                await page.updateComplete;
+                page.viewMode = 'map';
+            }
+            await page.updateComplete;
+            settle();
+            expect(folded.y).toBe(action === 'collapse' || action === 'reset' ? 0 : 112);
+            expect([folded.fx, folded.fy]).toEqual([null, null]);
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        test('processes a standalone drop after a stream layout with no expanding namespaces', async () => {
+            const { root, members, folded, addFlow, settle } = await dropFixture();
+            const target = foldedBody(root, 'b');
+            target.dispatchEvent(mouse('mousedown', 540, 50));
+            window.dispatchEvent(mouse('mousemove', 40, 50));
+            await addFlow();
+            window.dispatchEvent(mouse('mouseup', 40, 50));
+            expect(members.map(n => [n.x, n.y])).toEqual([[0, 0], [0, 0]]);
+            settle();
+            expect([folded.x, folded.y, folded.fx, folded.fy]).toEqual([0, 0, 0, 0]);
+            expect(members[0].y).toBe(-112);
+            expect(members[0].y).toBe(members[1].y);
+            expect(members.every(n => n.fx === null && n.fy === null && !n.userPinned)).toBe(true);
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
         test('rendering a reused namespace hull in scoped mode removes its cluster-wide drag handler', async () => {
             const { page, state } = await aggregate([makeFlow({ srcNs: 'a', dstNs: 'b' })]);
             const simulation = state._simulation.stop().tick(300);

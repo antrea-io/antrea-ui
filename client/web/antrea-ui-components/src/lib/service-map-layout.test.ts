@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { describe, expect, test } from 'vitest';
-import { clusterMapNodes, pinMapNodes, reconcileMapNodes, seedNamespaceTransition, separateFromNamespaces, restoreMapPositions, nodeBounds } from './service-map-layout';
+import { describe, expect, test, vi } from 'vitest';
+import {
+    captureMapDrop, clusterMapNodes, nodeBounds, pinMapNodes, reconcileMapNodes, restoreMapPositions,
+    seedNamespaceTransition, separateAfterMapDrops, separateFromNamespaces,
+} from './service-map-layout';
 import type { PositionedNode } from './service-map-layout';
 
 describe('incremental map layout', () => {
@@ -64,6 +67,132 @@ describe('incremental map layout', () => {
         expect(nodes[2]).toMatchObject({ vx: 0, vy: 0 });
         expect(nodes[3]).toMatchObject({ vx: 0, vy: 0 });
         expect(reversed.reverse()).toEqual(nodes);
+    });
+});
+
+describe('separateAfterMapDrops', () => {
+    interface N extends PositionedNode { namespace: string; kind: string; userPinned?: boolean }
+    const node = (id: string, x: number, y: number, namespace = ''): N =>
+        ({ id, x, y, namespace, kind: namespace ? 'workload' : 'namespace' });
+    const options = {
+        inBoundary: (n: N) => n.kind === 'workload',
+        halfSize: () => ({ hw: 10, hh: 10 }),
+        padding: { side: 10, top: 10, bottom: 10 },
+        minBoundaryWidth: (namespace: string) => namespace === 'long-title' ? 240 : 0,
+        gap: 10,
+    };
+
+    test('clears an enclosed folded node and shifts an intersecting boundary without changing member offsets', () => {
+        const anchor = node('a1', -500, 0, 'long-title');
+        const folded = { ...node('namespace:b', 40, 0), fx: 40, fy: 0, vx: 1, vy: 2 };
+        const group = [node('c1', 180, 27, 'c'), node('c2', 220, 27, 'c')];
+        const beforeMove = vi.fn();
+        const drop = captureMapDrop([anchor], options);
+        anchor.x = 0;
+
+        expect(separateAfterMapDrops([anchor, folded, ...group], [drop], { ...options, beforeMove })).toBe(true);
+        expect([anchor.x, anchor.y]).toEqual([0, 0]);
+        expect(folded).toMatchObject({ x: 40, y: 40, fx: 40, fy: 40, vx: 0, vy: 0 });
+        expect(group.map(n => [n.x, n.y])).toEqual([[180, 50], [220, 50]]);
+        expect(group.every(n => !n.userPinned && n.fx == null)).toBe(true);
+        expect(beforeMove.mock.calls.map(([n]) => n.id)).toEqual(['c1', 'c2', 'namespace:b']);
+    });
+
+    test('clears a folded node covered by empty space inside a stretched boundary', () => {
+        const anchor = node('a1', 0, 0, 'a');
+        const sibling = node('a2', 0, 0, 'a');
+        const folded = node('namespace:b', 100, 0);
+        const drop = captureMapDrop([anchor, sibling], options, anchor);
+        anchor.x = 200;
+
+        expect(separateAfterMapDrops([anchor, sibling, folded], [drop], options)).toBe(true);
+        expect([anchor.x, sibling.x, folded.y]).toEqual([200, 0, 40]);
+    });
+
+    test('a standalone drop moves an expanded group but leaves ordinary nodes and old overlaps alone', () => {
+        const anchor = node('namespace:a', -200, 0);
+        const group = [node('b1', 0, 0, 'b'), node('b2', 0, 0, 'b')];
+        const ordinary = node('namespace:c', 0, 0);
+        const unrelated = [node('namespace:d', 500, 0), node('namespace:e', 505, 0)];
+        const drop = captureMapDrop([anchor], options);
+        anchor.x = 0;
+
+        expect(separateAfterMapDrops([anchor, ...group, ordinary, ...unrelated], [drop], options)).toBe(true);
+        expect(group.map(n => [n.x, n.y])).toEqual([[40, 0], [40, 0]]);
+        expect([anchor, ordinary, ...unrelated].map(n => [n.x, n.y])).toEqual([[0, 0], [0, 0], [500, 0], [505, 0]]);
+    });
+
+    test('a group with one user pin stays in place while a temporary pin moves with its node', () => {
+        const anchor = node('a1', -200, 0, 'a');
+        const pinned = { ...node('b1', -30, 0, 'b'), userPinned: true };
+        const sibling = node('b2', -20, 0, 'b');
+        const folded = { ...node('namespace:c', 16, 0), fx: 16, fy: 0 };
+        const drop = captureMapDrop([anchor], options);
+        anchor.x = 0;
+
+        expect(separateAfterMapDrops([anchor, pinned, sibling, folded], [drop], options)).toBe(true);
+        expect([pinned.x, pinned.y, sibling.x, sibling.y]).toEqual([-30, 0, -20, 0]);
+        expect(folded).toMatchObject({ x: 40, y: 0, fx: 40, fy: 0 });
+    });
+
+    test.each([false, true])('clears a chain around a pinned obstacle with inputs reversed=%s', reverse => {
+        const anchor = node('a1', -200, 0, 'a');
+        const first = node('namespace:b', 0, 10);
+        const second = node('namespace:c', 45, 10);
+        const pinned = { ...node('namespace:d', 0, 46), userPinned: true };
+        const drop = captureMapDrop([anchor], options);
+        anchor.x = 0;
+        const nodes = [anchor, first, second, pinned];
+        if (reverse) nodes.reverse();
+
+        expect(separateAfterMapDrops(nodes, [drop], options)).toBe(true);
+        expect([first.x, first.y, second.x, second.y, pinned.x, pinned.y]).toEqual([40, 10, 60, 10, 0, 46]);
+    });
+
+    test('reserves simultaneous drops together and uses the earliest bounds for repeated drops', () => {
+        const first = node('a1', -200, 0, 'a');
+        const second = node('b1', 200, 0, 'b');
+        const folded = node('namespace:c', 0, 0);
+        const drops = [captureMapDrop([first], options), captureMapDrop([second], options)];
+        first.x = -10;
+        second.x = 10;
+        drops.push(captureMapDrop([first], options));
+        const beforeMove = vi.fn();
+
+        expect(separateAfterMapDrops([folded, second, first], drops, { ...options, beforeMove })).toBe(true);
+        expect([first.x, second.x, folded.x, folded.y]).toEqual([-10, 10, 0, 40]);
+        expect(beforeMove).toHaveBeenCalledExactlyOnceWith(folded);
+    });
+
+    test.each([0, 10, 11])('skips existing coverage, movement away and edge contact (x=%s)', x => {
+        const anchor = node('a1', 10, 0, 'a');
+        const other = node('namespace:b', -20, 0);
+        const drop = captureMapDrop([anchor], options);
+        anchor.x = x;
+        if (x === 0) other.x = 0;
+
+        expect(separateAfterMapDrops([anchor, other], [drop], options)).toBe(false);
+    });
+
+    test('ignores a queued drop when the node is replaced by a new node with the same ID', () => {
+        const anchor = node('namespace:a', -200, 0);
+        const group = node('b1', 0, 0, 'b');
+        const drop = captureMapDrop([anchor], options);
+        const replacement = node(anchor.id, 0, 0);
+
+        expect(separateAfterMapDrops([replacement, group], [drop], options)).toBe(false);
+        expect([group.x, group.y]).toEqual([0, 0]);
+    });
+
+    test('clears an overlap that grows and ignores a drop from a removed member', () => {
+        const anchor = node('a1', 10, 0, 'a');
+        const other = node('namespace:b', -5, 0);
+        const drop = captureMapDrop([anchor], options, anchor);
+        anchor.x = 0;
+
+        expect(separateAfterMapDrops([{ ...anchor }, other], [drop], options)).toBe(false);
+        expect(separateAfterMapDrops([anchor, other], [drop], options)).toBe(true);
+        expect(other.x).toBe(-40);
     });
 });
 
