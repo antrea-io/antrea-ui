@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "npm": ">=11.10.0"
+  },
   "scripts": {
     "test": "tsc --outDir .test-build && node --test",
     "build": "vite build && cd dist && zip -rX bundle.zip . -x manifest.json && find . -mindepth 1 ! -name manifest.json ! -name bundle.zip -delete"

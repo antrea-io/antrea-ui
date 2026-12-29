@@ -31,6 +31,18 @@ jobs:
     - run: yarn workspace @antrea/ui-plugin-sdk run build
     - run: yarn workspace antrea-ui run lint
     - run: yarn workspace antrea-ui run test
+    # `npm ci` does not verify packages which have no integrity hash in the lockfile, and does not
+    # report them either.
+    - name: Check integrity hashes in pod-counter lockfile
+      working-directory: plugins/examples/pod-counter
+      run: |
+        missing=$(jq -r '.packages | to_entries[]
+          | select((.key | contains("node_modules/")) and (.value.link | not) and (.value.integrity | not))
+          | .key' package-lock.json)
+        if [ -n "$missing" ]; then
+          echo "::error::Packages without an integrity hash in package-lock.json:" $missing
+          exit 1
+        fi
     # pod-counter is not a workspace: it depends on the built SDK through a file: path.
     - name: Test pod-counter example plugin
       working-directory: plugins/examples/pod-counter
