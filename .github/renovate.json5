@@ -31,6 +31,13 @@
 
   postUpdateOptions: ["gomodTidy", "yarnDedupeHighest"],
 
+  // Update the npm lockfiles without installing the packages. By default, Renovate runs a full
+  // `npm install` for pod-counter, because of its file: dependency. The resulting node_modules is
+  // ignored by git, so it can still be there when Renovate moves on to another branch. Generating
+  // the lockfile from it can leave versions unchanged and drop integrity hashes. This setting must
+  // apply to all updates, not only to lockfile maintenance.
+  skipInstalls: true,
+
   // Don't separate major, minor and patch in different PRs
   separateMajorMinor: false,
   separateMinorPatch: false,
