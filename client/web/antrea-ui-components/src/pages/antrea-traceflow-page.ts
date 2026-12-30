@@ -14,7 +14,7 @@
 
 import { html, svg, css, nothing } from 'lit';
 import { state } from 'lit/decorators.js';
-import { isIP, ipVersion } from 'is-ip';
+import { isIP, isIPv6, ipVersion } from 'is-ip';
 import { pageStyles } from '../lib/styles.js';
 import { apiFetch } from '../lib/api.js';
 import { SessionAwarePage } from '../lib/session-aware-page.js';
@@ -70,6 +70,20 @@ function observationDetails(o: TraceflowObservation) {
     ].filter(([, value]) => value != null && value !== '');
 }
 
+function diagramDetails(obs: TraceflowObservation) {
+    return [
+        obs.componentInfo,
+        obs.networkPolicy,
+        obs.pod && `Backend Pod: ${obs.pod}`,
+        obs.translatedDstIP && `Translated destination IP: ${obs.translatedDstIP}`,
+        obs.translatedSrcIP && `Translated source IP: ${obs.translatedSrcIP}`,
+        obs.tunnelDstIP && `Tunnel destination IP: ${obs.tunnelDstIP}`,
+        obs.egress && `Egress: ${obs.egress}`,
+        obs.egressIP && `Egress IP: ${obs.egressIP}`,
+        obs.egressNode && `Egress Node: ${obs.egressNode}`,
+    ].filter(Boolean);
+}
+
 function endpointLabel(endpoint: TraceflowSpec['destination'], capturedIP?: string, observedPod?: string) {
     if (endpoint.ip) return endpoint.ip;
     // Service packets can be captured after DNAT, when the IP belongs to the backend Pod.
@@ -94,10 +108,6 @@ function icon(name: keyof typeof symbols) {
     return svg`<path class="symbol" transform="translate(-10 -10) scale(.833)" d=${symbols[name]} />`;
 }
 
-function shortLabel(value: string, length = 24) {
-    return value.length > length ? value.slice(0, length - 1) + '…' : value;
-}
-
 // Paths are drawn top to bottom. Packets travel upwards on the sender side
 // of a cross-node trace. Leave unobserved segments dashed and arrowless.
 function route(x: number, y: number, endX: number, endY: number, direction: 'up' | 'down' | undefined, mid = (y + endY) / 2) {
@@ -117,9 +127,7 @@ function route(x: number, y: number, endX: number, endY: number, direction: 'up'
 
 const endpointLineHeight = 15;
 
-function endpointLabelLines(label: string) {
-    // With the 12px monospace font, 34 characters fit inside either node frame.
-    const lineLength = 34;
+function labelLines(label: string, lineLength: number) {
     const lines: string[] = [];
     let remaining = label;
     while (remaining.length > lineLength) {
@@ -133,16 +141,13 @@ function endpointLabelLines(label: string) {
     return lines;
 }
 
-function endpoint(x: number, y: number, label: string, lines: string[], source: boolean, ip?: string) {
+function endpoint(x: number, y: number, label: string, lines: string[], source: boolean) {
     const kind = label.startsWith('Service ·') ? 'service' : label.startsWith('Pod ·') ? 'pod' : 'network';
     return svg`
         <g transform=${`translate(${x} ${y})`}>
             <title>${label}</title>
             <circle class="device" r="18" />
             ${icon(kind)}
-            ${ip && kind !== 'service' && !label.includes(ip) ? svg`
-                <text x="26" y="4" text-anchor="start" class="muted"><title>${ip}</title>${shortLabel(ip, 16)}</text>
-            ` : nothing}
             <text class="caption" y="-26">${source ? 'Source' : 'Destination'}</text>
             <text class="endpoint-label" y="36">
                 ${lines.map((line, index) => svg`<tspan x="0" dy=${index === 0 ? 0 : endpointLineHeight}>${line}</tspan>`)}
@@ -158,17 +163,33 @@ function topology(
     // In a cross-node trace the sender rises to the cluster link and the
     // receiver descends. A single node reads top to bottom within one frame.
     const single = nodes.length === 1;
-    const steps = nodes.flatMap(node => node.steps);
-    const destinationIP = steps.find(step => step.obs.translatedDstIP)?.obs.translatedDstIP;
     const width = 420 * nodes.length;
     const levels = Math.max(...nodes.map(node => node.steps.length));
-    const sourceLines = endpointLabelLines(source);
-    const destinationLines = endpointLabelLines(destination);
+    // With the 12px monospace font, 34 characters fit inside either node frame.
+    const sourceLines = labelLines(source, 34);
+    const destinationLines = labelLines(destination, 34);
     const sourcePadding = linked ? 0 : (sourceLines.length - 1) * endpointLineHeight;
     const bottomLines = linked ? Math.max(sourceLines.length, destinationLines.length) : destinationLines.length;
     const bottomPadding = (bottomLines - 1) * endpointLineHeight;
-    const bottom = (linked ? 214 : 238) + Math.max(2, levels) * 94 + sourcePadding;
-    const height = bottom + 58 + bottomPadding;
+    const columns = nodes.map((node, column) => {
+        const up = linked && column === 0;
+        const hasLocalSource = isSender(node) && source.startsWith('Pod ·');
+        const delivered = node.steps[node.steps.length - 1].obs.action === 'Delivered';
+        return {
+            node, up, hasLocalSource, delivered,
+            steps: node.steps.map(step => ({ ...step, details: diagramDetails(step.obs).flatMap(detail => labelLines(detail, 44)) })),
+            showSource: !linked && (single || isSender(node)),
+            showEnd: linked || single || delivered,
+            externalDestination: !up && !delivered,
+        };
+    });
+    const sourceOffset = columns.some(({ showSource, hasLocalSource }) => showSource && !hasLocalSource) ? 120 : 0;
+    const destinationOffset = columns.some(({ showEnd, externalDestination }) => showEnd && externalDestination) ? 88 : 0;
+    const maxDetailLines = Math.max(...columns.flatMap(({ steps }) => steps.map(({ details }) => details.length)));
+    // Keep the route arrow halfway between steps clear of the preceding step's details.
+    const stepHeight = 94 + maxDetailLines * 28;
+    const bottom = (linked ? 214 : 238) + Math.max(2, levels) * stepHeight + sourcePadding + sourceOffset;
+    const height = bottom + destinationOffset + 58 + bottomPadding;
     return svg`
         <svg class="topology" viewBox=${`0 0 ${width} ${height}`} role="group" aria-label="Traceflow packet path">
             ${linked ? svg`
@@ -178,29 +199,28 @@ function topology(
                     <text x="30" text-anchor="start">Cluster network</text>
                 </g>
             ` : nothing}
-            ${nodes.map((node, column) => {
+            ${columns.map(({ node, steps, up, hasLocalSource, delivered, showSource, showEnd, externalDestination }, column) => {
                 const offset = column * 420;
-                const up = linked && column === 0;
-                const top = linked ? (up ? 116 : 92) : 20;
-                const start = linked ? top + 94 : 216 + sourcePadding;
-                const spacing = (bottom - start) / node.steps.length;
-                const points = node.steps.map(({ obs, index }, i) => {
-                    const level = up ? node.steps.length - i - 1 : i;
+                const externalSource = showSource && !hasLocalSource;
+                const top = linked ? (up ? 116 : 92) : externalSource ? 168 + sourcePadding : 20;
+                const start = linked ? top + 94 : 216 + sourcePadding + sourceOffset;
+                const frameBottom = externalDestination ? bottom + 18 : bottom + 48 + bottomPadding;
+                const endpointY = externalDestination ? bottom + destinationOffset : bottom;
+                const spacing = (bottom - start) / steps.length;
+                const points = steps.map((step, i) => {
+                    const level = up ? steps.length - i - 1 : i;
                     const x = !linked ? 210 : level === 0 ? 277 : (up ? 184 : 176);
-                    return { obs, index, x, y: start + level * spacing };
+                    return { ...step, x, y: start + level * spacing };
                 });
                 const first = points[up ? points.length - 1 : 0];
                 const last = points[up ? 0 : points.length - 1];
-                const unconfirmed = last.obs.action !== 'Delivered';
                 const endX = !linked ? 210 : up ? 184 : 176;
-                const sender = isSender(node);
                 const name = node.node || '—';
                 // Keep the suffix that distinguishes workers in the same node pool.
                 const nodeLabel = name.length > 20 ? name.slice(0, 9) + '…' + name.slice(-10) : name;
-                const tunnel = node.steps.find(s => s.obs.tunnelDstIP)?.obs.tunnelDstIP;
                 return svg`
                     <g transform=${`translate(${offset} 0)`}>
-                        <rect class="frame" x="52" y=${top} width="316" height=${height - top - 10} rx="7" />
+                        <rect class="frame" x="52" y=${top} width="316" height=${frameBottom - top} rx="7" />
                         <g transform=${`translate(52 ${top})`}>
                             <title>${node.node}</title>
                             <path class="ribbon" d="M0 7Q0 0 7 0H200L180 40H0Z" />
@@ -210,29 +230,24 @@ function topology(
                         </g>
                         ${linked ? svg`
                             ${route(width / 2 - offset, 51, first.x, first.y, up ? 'up' : 'down', 72)}
-                            ${up && tunnel ? svg`
-                                <text class="caption" x=${first.x} y="86">
-                                    <title>${tunnel}</title>${shortLabel(tunnel, 17)}
-                                </text>
-                            ` : nothing}
-                        ` : single || sender ? svg`
-                            <g class=${sender ? '' : 'unreached'}>
-                                ${route(210, 108, first.x, first.y, sender ? 'down' : undefined, 162 + sourcePadding)}
+                        ` : showSource ? svg`
+                            <g class=${hasLocalSource ? '' : 'unreached'}>
+                                ${route(210, 108, first.x, first.y, hasLocalSource ? 'down' : undefined, 162 + sourcePadding + sourceOffset / 2)}
                                 ${endpoint(210, 108, source, sourceLines, true)}
                             </g>
                         ` : nothing}
                         ${points.slice(1).map((p, i) => up
                             ? route(p.x, p.y, points[i].x, points[i].y, 'up')
                             : route(points[i].x, points[i].y, p.x, p.y, 'down'))}
-                        ${linked || single || !unconfirmed ? svg`
-                            <g class=${!up && unconfirmed ? 'unreached' : ''}>
-                                ${route(last.x, last.y, endX, bottom, up ? 'up' : unconfirmed ? undefined : 'down')}
+                        ${showEnd ? svg`
+                            <g class=${!up && !delivered ? 'unreached' : ''}>
+                                ${route(last.x, last.y, endX, endpointY, up ? 'up' : !delivered ? undefined : 'down')}
                                 ${up
-                                    ? endpoint(endX, bottom, source, sourceLines, true)
-                                    : endpoint(endX, bottom, destination, destinationLines, false, destinationIP)}
+                                    ? endpoint(endX, endpointY, source, sourceLines, true)
+                                    : endpoint(endX, endpointY, destination, destinationLines, false)}
                             </g>
                         ` : nothing}
-                        ${points.map(({ obs, index, x, y }) => {
+                        ${points.map(({ obs, index, details, x, y }) => {
                             const policy = obs.component === 'NetworkPolicy' || obs.component === 'SpoofGuard';
                             const idX = (up ? 21 : 399) - x;
                             return svg`
@@ -251,6 +266,11 @@ function topology(
                                     ${icon(policy ? 'policy' : obs.component === 'LB' ? 'service' : 'switch')}
                                     <text class="caption" y="-26">${obs.component}</text>
                                     <text class="caption outcome" y="34">${obs.action ?? 'Unknown'}</text>
+                                    ${details.length ? svg`
+                                        <text class="caption muted" y="48">
+                                            ${details.map((line, i) => svg`<tspan x="0" dy=${i ? 14 : 0}>${line}</tspan>`)}
+                                        </text>
+                                    ` : nothing}
                                 </g>
                             `;
                         })}
@@ -475,11 +495,13 @@ export class AntreaTraceflowPage extends SessionAwarePage {
         // rather than fixing them one at a time via repeated submit attempts.
         const errors: string[] = [];
 
-        // Retrace submits directly from the result view, where the form inputs
-        // and their native constraints are unavailable.
+        // Keep these checks as a safeguard when Retrace reuses the validated form values.
         if (_proto !== 'ICMP') {
             if (_srcPort < 0 || _srcPort > 65535) errors.push('Source port must be between 0 and 65535');
-            if (_dstPort < 0 || _dstPort > 65535) errors.push('Destination port must be between 0 and 65535');
+            const minimumDstPort = _live ? 0 : 1;
+            if (_dstPort < minimumDstPort || _dstPort > 65535) {
+                errors.push(`Destination port must be between ${minimumDstPort} and 65535`);
+            }
         }
         if (_tcpFlags < 0 || _tcpFlags > 255) errors.push('TCP flags must be between 0 and 255');
         if (_timeout < 1 || _timeout > 120) errors.push('Request timeout must be between 1 and 120 seconds');
@@ -487,11 +509,15 @@ export class AntreaTraceflowPage extends SessionAwarePage {
         if (_droppedOnly && !_live) errors.push('Dropped-only requires Live Traffic mode');
         if (!_src && !_live) errors.push('Source is required');
         if (!_dst && !_live) errors.push('Destination is required');
-        if (!_src && !_dst) errors.push('At least one of source and destination is required');
+        if (_live && !_src && !_dst) errors.push('At least one of source and destination is required');
 
         const srcIsIP = isIP(_src);
         if (srcIsIP && !_live) errors.push('Source must be a Pod for a regular Traceflow');
-        if (srcIsIP && _dstType !== 'Pod') errors.push('At least one of source and destination must be a Pod');
+        const hasSourcePod = _src && !srcIsIP;
+        const hasDestinationPod = _dst && _dstType === 'Pod';
+        if (_live && (_src || _dst) && !hasSourcePod && !hasDestinationPod) {
+            errors.push('At least one of source and destination must be a Pod');
+        }
 
         const srcV = ipVersion(_src);
         const dstV = ipVersion(_dst);
@@ -616,6 +642,7 @@ export class AntreaTraceflowPage extends SessionAwarePage {
             await this.updateComplete;
             // Keep text legible on first render. Explicit Fit can zoom out further.
             this._fitToView(.8);
+            this.renderRoot.querySelector<HTMLElement>('#traceflow-result-heading')?.focus();
         }
     }
 
@@ -645,6 +672,21 @@ export class AntreaTraceflowPage extends SessionAwarePage {
         this._timeout = 20;
         this._formError = '';
         this._resultSpec = undefined; this._resultStatus = undefined;
+    }
+
+    private async _returnToForm(reset: boolean) {
+        if (reset) this._reset();
+        else this._resultStatus = undefined;
+        await this.updateComplete;
+        this.renderRoot.querySelector<HTMLInputElement>('#src')?.focus();
+    }
+
+    private _submitOnEnter(event: KeyboardEvent) {
+        const input = event.target;
+        if (event.key !== 'Enter' || event.isComposing || !(input instanceof HTMLInputElement)
+            || (input.type !== 'text' && input.type !== 'number')) return;
+        event.preventDefault();
+        input.form?.requestSubmit();
     }
 
     private _revealInvalidSetting(event: Event) {
@@ -716,23 +758,42 @@ export class AntreaTraceflowPage extends SessionAwarePage {
         const srcPodIP = rows.find(({ obs }) => obs.srcPodIP)?.obs.srcPodIP;
         const source = endpointLabel(spec.source, srcPodIP ?? capturedPacket?.srcIP);
         const observedPod = rows.find(({ obs }) => obs.pod)?.obs.pod;
-        const destination = endpointLabel(spec.destination, capturedPacket?.dstIP, observedPod);
         const visible = matches(this._filter);
         const transport = spec.packet?.transportHeader;
         const ports = transport?.tcp ?? transport?.udp;
         const captured = capturedPacket?.transportHeader;
         const capturedPorts = captured?.tcp ?? captured?.udp;
         const srcPort = capturedPorts?.srcPort || ports?.srcPort || '*';
-        const dstPort = capturedPorts?.dstPort || ports?.dstPort || '*';
+        // Keep the port consistent with the original endpoint shown in the summary.
+        const translatedDstIP = rows.find(({ obs }) => obs.translatedDstIP)?.obs.translatedDstIP;
+        const observedDstIP = translatedDstIP ?? capturedPacket?.dstIP;
+        const canonicalIP = (ip: string) => isIPv6(ip) && !ip.includes('%') ? new URL(`http://[${ip}]`).hostname : ip;
+        const translatedDestination = !!spec.destination.service
+            || !!(spec.destination.ip && observedDstIP && canonicalIP(spec.destination.ip) !== canonicalIP(observedDstIP));
+        const dstPort = (!translatedDestination && capturedPorts?.dstPort) || ports?.dstPort || '*';
+        const destination = endpointLabel(spec.destination, observedDstIP, observedPod);
+        const delivered = nodes.some(node => lastObservation(node).action === 'Delivered');
+        // The summary shows the requested endpoint. After DNAT the path ends at the backend.
+        const backendIP = translatedDstIP ?? (delivered || spec.destination.ip ? capturedPacket?.dstIP : undefined);
+        const backend = observedPod || backendIP ? endpointLabel({}, backendIP, observedPod) : undefined;
+        const graphDestination = translatedDestination
+            ? backend ?? (delivered ? 'Service backend' : destination)
+            : destination;
+        let failureReason = reason;
+        if (spec.liveTraffic && reason === 'Traceflow timeout') {
+            failureReason = rows.length || capturedPacket
+                ? 'The trace timed out before completing.'
+                : 'No matching traffic was observed before the trace timed out.';
+        }
         return html`
             <main class="page-layout">
                 <div class="bar heading">
-                    <h1 class="page-title">Traceflow</h1>
+                    <h1 id="traceflow-result-heading" class="page-title" tabindex="-1">Traceflow</h1>
                     ${startTime ? html`<time datetime=${startTime}>${new Date(startTime).toLocaleString()}</time>` : nothing}
                     <div class="btn-group">
                         <antrea-button @click=${this._submit}>Retrace</antrea-button>
-                        <antrea-button action="outline" @click=${() => { this._resultStatus = undefined; }}>Edit</antrea-button>
-                        <antrea-button action="outline" @click=${this._reset}>New Trace</antrea-button>
+                        <antrea-button action="outline" @click=${() => this._returnToForm(false)}>Edit</antrea-button>
+                        <antrea-button action="outline" @click=${() => this._returnToForm(true)}>New Trace</antrea-button>
                     </div>
                 </div>
                 <div class="panel summary">
@@ -744,13 +805,13 @@ export class AntreaTraceflowPage extends SessionAwarePage {
                     <div><small>Source</small>${source}</div>
                     <div><small>Destination</small>${destination}</div>
                 </div>
-                ${phase === 'Failed' ? html`<antrea-alert status="danger">Traceflow Failed · ${reason}</antrea-alert>`
+                ${phase === 'Failed' ? html`<antrea-alert status="danger">Traceflow Failed · ${failureReason}</antrea-alert>`
                     : phase !== 'Succeeded' ? html`<p>Traceflow status: ${phase}</p>` : nothing}
                 ${nodes.length ? html`
                     <section class="path" aria-label="Packet path">
                         <div class="viewport" tabindex="0" role="region" aria-label="Scrollable packet path">
                             <div class="drawing" style=${`width: ${graphWidth}px`}>
-                                ${topology(nodes, source, destination, linked, (event, index, action) =>
+                                ${topology(nodes, source, graphDestination, linked, (event, index, action) =>
                                     this._showObservation(event, index, action))}
                             </div>
                         </div>
@@ -830,8 +891,12 @@ export class AntreaTraceflowPage extends SessionAwarePage {
                         ${this._formError.split('\n').map(line => html`<div>${line}</div>`)}
                     </antrea-alert>
                 ` : nothing}
-                ${this._running ? html`<antrea-alert status="loading">Running Traceflow…</antrea-alert>` : html`
-                    <form class="form-stack" @submit=${this._submit}>
+                ${this._running ? html`
+                    <antrea-alert status="loading">
+                        ${this._live ? `Waiting for matching traffic, up to ${this._timeout} s…` : 'Running Traceflow…'}
+                    </antrea-alert>
+                ` : html`
+                    <form class="form-stack" @submit=${this._submit} @keydown=${this._submitOnEnter}>
                         <section class="packet panel form-stack">
                             <div class="bar heading">
                                 <h2>Packet Information</h2>
@@ -877,7 +942,7 @@ export class AntreaTraceflowPage extends SessionAwarePage {
                                             Destination Port${dstPortRequired ? ' *' : ''}
                                         </label>
                                         <input id="dst-port" class="field-input" type="number"
-                                            min=${dstPortRequired ? 1 : 0} max="65535"
+                                            min=${dstPortRequired ? 1 : 0} max="65535" ?required=${dstPortRequired}
                                             .value=${this._dstPort.toString()}
                                             @input=${(e: Event) => { this._dstPort = (e.target as HTMLInputElement).valueAsNumber || 0; }} />
                                         ${this._live ? html`<span class="field-hint">use 0 to match any port</span>` : nothing}
@@ -902,9 +967,9 @@ export class AntreaTraceflowPage extends SessionAwarePage {
                                     </div>
                                 ` : nothing}
                                 <div class="field-group">
-                                    <label class="field-label" for="src">Source</label>
-                                    <input id="src" class="field-input" .value=${this._src}
-                                        placeholder=${this._live ? 'Pod Name, or IP' : 'Pod Name'}
+                                    <label class="field-label" for="src">Source${this._live ? '' : ' *'}</label>
+                                    <input id="src" class="field-input" aria-required=${!this._live} .value=${this._src}
+                                        placeholder=${this._live ? 'Pod name or IP address' : 'Pod name'}
                                         @input=${(e: Event) => { this._src = (e.target as HTMLInputElement).value; }} />
                                 </div>
                             </section>
@@ -934,8 +999,8 @@ export class AntreaTraceflowPage extends SessionAwarePage {
                                     </div>
                                 ` : nothing}
                                 <div class="field-group">
-                                    <label class="field-label" for="dst">Destination</label>
-                                    <input id="dst" class="field-input" .value=${this._dst}
+                                    <label class="field-label" for="dst">Destination${this._live ? '' : ' *'}</label>
+                                    <input id="dst" class="field-input" aria-required=${!this._live} .value=${this._dst}
                                         placeholder=${this._dstType === 'IP' ? 'IP address' : this._dstType + ' name'}
                                         @input=${(e: Event) => { this._dst = (e.target as HTMLInputElement).value; }} />
                                 </div>

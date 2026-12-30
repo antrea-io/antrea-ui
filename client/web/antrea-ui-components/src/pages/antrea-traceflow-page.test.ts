@@ -230,14 +230,17 @@ describe('AntreaTraceflowPage — building and submitting the Traceflow request'
             results: [
                 { node: sender, observations: [
                     { component: 'SpoofGuard', action: 'Forwarded' },
-                    { component: 'Forwarding', action: 'Forwarded' },
+                    { component: 'Forwarding', action: 'Forwarded', tunnelDstIP: '192.0.2.12' },
                 ] },
                 { node: receiver, observations: [
                     { component: 'Forwarding', action: 'Received' },
-                    { component: 'NetworkPolicy', action: 'Dropped' },
+                    { component: 'NetworkPolicy', action: 'Dropped', componentInfo: 'IngressDefaultRule' },
                 ] },
             ],
         });
+        expect(root.querySelector('.topology')?.textContent).toContain('Tunnel destination IP');
+        expect(root.querySelector('.topology')?.textContent).toContain('192.0.2.12');
+        expect(root.querySelector('.step[data-action="Dropped"]')?.textContent).toContain('IngressDefaultRule');
         const [left, right] = root.querySelectorAll('.node-name');
         expect(left.textContent).toBe(sender);
         expect(right.textContent).toMatch(/….*us-west-1b$/);
@@ -354,40 +357,83 @@ describe('AntreaTraceflowPage — building and submitting the Traceflow request'
         expect(root.querySelector('.summary')?.textContent).toContain(source);
         expect(root.querySelector('.endpoint-label')?.textContent).toContain(source);
         expect(root.querySelector('.summary')?.textContent).toContain('49152 → 8080');
-        expect(root.querySelector('tbody')?.textContent).toContain('169.254.169.252');
+        expect(root.querySelector('.topology')?.textContent).toContain('Translated source IP: 169.254.169.252');
     });
 
     test.each([
-        { service: 'api', expected: 'Service · default/api' },
-        { service: '', expected: 'Pod · default/api-1 (10.0.0.8)' },
-    ])('labels the live destination as $expected after Service translation', async ({ service, expected }) => {
+        { type: 'Service', name: 'api', port: '80', label: 'Service · default/api', expectedPort: '80', crossNode: false },
+        { type: 'Service', name: 'api', port: '80', label: 'Service · default/api', expectedPort: '80', crossNode: true },
+        { type: 'Service', name: 'api', port: '0', label: 'Service · default/api', expectedPort: '*', crossNode: false },
+        { type: 'IP', name: '10.96.0.42', port: '80', label: '10.96.0.42', expectedPort: '80', crossNode: false },
+        { type: 'Pod', name: '', port: '0', label: 'Pod · default/api-1 (10.0.0.8)', expectedPort: '8080', crossNode: false },
+    ] as const)('shows destination $label with port $expectedPort after Service translation (cross-Node: $crossNode)', async ({
+        type, name, port, label, expectedPort, crossNode,
+    }) => {
+        const senderObservations = [
+            { component: 'SpoofGuard', action: 'Forwarded' },
+            { component: 'LB', action: 'Forwarded', translatedDstIP: '10.0.0.8', pod: 'default/api-1' },
+        ];
+        const delivered = { component: 'Forwarding', action: 'Delivered' };
         const { fn } = mockTraceflowFetch({
             phase: 'Succeeded',
-            capturedPacket: { dstIP: '10.0.0.8' },
-            results: [{ node: 'worker', observations: [
-                { component: 'SpoofGuard', action: 'Forwarded' },
-                { component: 'LB', action: 'Forwarded', translatedDstIP: '10.0.0.8', pod: 'default/api-1' },
-                { component: 'Forwarding', action: 'Delivered' },
-            ] }],
+            capturedPacket: {
+                dstIP: '10.0.0.8',
+                transportHeader: { tcp: { srcPort: 49152, dstPort: 8080 } },
+            },
+            results: crossNode ? [
+                { node: 'sender', observations: [...senderObservations, { component: 'Forwarding', action: 'Forwarded' }] },
+                { node: 'receiver', observations: [{ component: 'Forwarding', action: 'Received' }, delivered] },
+            ] : [{ node: 'worker', observations: [...senderObservations, delivered] }],
         });
         vi.stubGlobal('fetch', fn);
         const page = await mount();
         const root = page.shadowRoot!;
         await setLive(page, true);
         setInput(page, 'src', 'web');
-        if (service) {
-            selectDestinationType(page, 'Service');
-            setInput(page, 'dst', service);
-        }
+        selectDestinationType(page, type);
+        setInput(page, 'dst', name);
+        setInput(page, 'dst-port', port);
         root.querySelector('form')!.requestSubmit();
         await vi.waitFor(() => expect(root.querySelector('.topology')).toBeTruthy());
 
-        expect(root.querySelector('.summary > div:last-child')?.textContent?.trim()).toBe(`Destination${expected}`);
+        expect(root.querySelector('.summary > div:last-child')?.textContent?.trim()).toBe(`Destination${label}`);
+        expect(root.querySelector('.summary')?.textContent).toContain(`49152 → ${expectedPort}`);
         const destination = root.querySelectorAll('.endpoint-label')[1];
-        expect(destination.textContent?.trim()).toBe(expected);
-        expect(destination.parentElement?.textContent?.includes('10.0.0.8')).toBe(!service);
-        expect(root.querySelector('tbody')?.textContent).toContain('10.0.0.8');
-        expect(root.querySelector('tbody')?.textContent).toContain('default/api-1');
+        expect(destination.textContent?.trim()).toBe('Pod · default/api-1 (10.0.0.8)');
+        expect(root.querySelector('.topology')?.textContent).not.toContain('Service · default/api');
+        const frames = root.querySelectorAll('.frame');
+        expect(frames).toHaveLength(crossNode ? 2 : 1);
+        const frame = frames[frames.length - 1];
+        const frameBottom = Number(frame.getAttribute('y')) + Number(frame.getAttribute('height'));
+        const destinationY = Number(destination.parentElement?.getAttribute('transform')?.match(/ (\d+)\)/)?.[1]);
+        expect(destinationY + 36).toBeLessThan(frameBottom);
+        expect(destination.parentElement?.parentElement?.querySelector('.direction')).toBeTruthy();
+        const lb = Array.from(root.querySelectorAll('.step'))
+            .find(step => step.querySelector('title')?.textContent?.includes('LB'));
+        expect(lb?.textContent).toContain('10.0.0.8');
+        expect(lb?.textContent).toContain('default/api-1');
+    });
+
+    test('keeps forwarding and Egress details in a sender-only timeout diagram', async () => {
+        const { root } = await runTrace({
+            phase: 'Failed',
+            reason: 'Traceflow timeout',
+            results: [{ node: 'sender', observations: [
+                { component: 'SpoofGuard', action: 'Forwarded' },
+                {
+                    component: 'Egress', action: 'ForwardedToEgressNode',
+                    egress: 'checkout', egressIP: '192.0.2.10', egressNode: 'egress-worker',
+                },
+                { component: 'Forwarding', componentInfo: 'Output', action: 'Forwarded', tunnelDstIP: '192.0.2.11' },
+            ] }],
+        });
+        const forwarding = root.querySelector('.step:last-child');
+        expect(forwarding?.textContent).toContain('Tunnel destination IP: 192.0.2.11');
+        expect(forwarding?.textContent).toContain('Output');
+        const egress = root.querySelector('.step[data-action="ForwardedToEgressNode"]');
+        expect(egress?.textContent).toContain('Egress: checkout');
+        expect(egress?.textContent).toContain('Egress IP: 192.0.2.10');
+        expect(egress?.textContent).toContain('Egress Node: egress-worker');
     });
 
     test('shows an unobserved source path for receiver-only live traffic', async () => {
@@ -411,6 +457,26 @@ describe('AntreaTraceflowPage — building and submitting the Traceflow request'
         expect(root.querySelector('.unreached')?.textContent).not.toContain('Destination');
         expect(root.querySelector('.unreached .direction')).toBeNull();
         expect(root.querySelector('.topology')?.textContent).not.toContain('Cluster network');
+        const frameTop = Number(root.querySelector('.frame')?.getAttribute('y'));
+        const sourceY = Number(root.querySelector('.unreached .endpoint-label')?.parentElement
+            ?.getAttribute('transform')?.match(/ (\d+)\)/)?.[1]);
+        expect(sourceY + 36).toBeLessThan(frameTop);
+    });
+
+    test('shows an unreached destination outside the sender-only frame', async () => {
+        const { root } = await runTrace({
+            phase: 'Succeeded',
+            results: [{ node: 'sender', observations: [
+                { component: 'SpoofGuard', action: 'Forwarded' },
+                { component: 'NetworkPolicy', action: 'Rejected', networkPolicy: 'default/deny-egress' },
+            ] }],
+        });
+        const frame = root.querySelector('.frame')!;
+        const frameBottom = Number(frame.getAttribute('y')) + Number(frame.getAttribute('height'));
+        const destination = root.querySelector('.unreached .endpoint-label')!;
+        const destinationY = Number(destination.parentElement?.getAttribute('transform')?.match(/ (\d+)\)/)?.[1]);
+        expect(destinationY - 26).toBeGreaterThan(frameBottom);
+        expect(root.querySelector('.step[data-action="Rejected"]')?.textContent).toContain('default/deny-egress');
     });
 
     test('keeps node reports separate when no cross-node forwarding was observed', async () => {
@@ -567,17 +633,125 @@ describe('AntreaTraceflowPage — building and submitting the Traceflow request'
         expect(calls.length).toBe(callsBeforeRemoval);
     });
 
-    test('validation error is shown and no request is sent when source and destination are both empty', async () => {
+    test.each([
+        { label: 'Edit', source: 'web' },
+        { label: 'New Trace', source: '' },
+    ])('focuses the source input after $label', async ({ label, source }) => {
+        const { page, root } = await runTrace({ phase: 'Succeeded', results: [] });
+        const host = Array.from(root.querySelectorAll('antrea-button')).find(button => button.textContent === label)!;
+        await host.updateComplete;
+        const button = host.shadowRoot!.querySelector('button')!;
+        button.focus();
+        button.click();
+        await page.updateComplete;
+
+        const input = root.querySelector<HTMLInputElement>('#src')!;
+        expect(input.value).toBe(source);
+        expect(root.activeElement).toBe(input);
+    });
+
+    test.each([
+        { live: false, expected: ['Source is required', 'Destination is required'] },
+        { live: true, expected: ['At least one of source and destination is required'] },
+    ])('validates empty endpoints with Live Traffic set to $live', async ({ live, expected }) => {
         const fetchMock = vi.fn();
         vi.stubGlobal('fetch', fetchMock);
         const page = await mount();
-
-        page.shadowRoot!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        const root = page.shadowRoot!;
+        await setLive(page, live);
+        for (const id of ['src', 'dst', 'dst-port']) {
+            expect(root.querySelector(`label[for="${id}"]`)?.textContent?.includes('*')).toBe(!live);
+        }
+        root.querySelector('form')!.requestSubmit();
         await page.updateComplete;
 
         expect(fetchMock).not.toHaveBeenCalled();
-        expect(page.shadowRoot!.querySelector('antrea-alert[status="danger"]')?.textContent)
-            .toContain('required');
+        const errors = root.querySelectorAll('antrea-alert[status="danger"] > div');
+        expect(Array.from(errors, error => error.textContent)).toEqual(expected);
+    });
+
+    test.each(['TCP', 'UDP'] as const)('rejects a cleared injected %s destination port', async proto => {
+        const fetchMock = vi.fn();
+        vi.stubGlobal('fetch', fetchMock);
+        const page = await mount();
+        const root = page.shadowRoot!;
+        await setProto(page, proto);
+        setInput(page, 'src', 'web');
+        setInput(page, 'dst', 'api');
+        setInput(page, 'dst-port', '0');
+        await page.updateComplete;
+        setInput(page, 'dst-port', '');
+        const form = root.querySelector('form')!;
+        expect(form.checkValidity()).toBe(false);
+        form.requestSubmit();
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        form.dispatchEvent(new Event('submit', { cancelable: true }));
+        await page.updateComplete;
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(root.querySelector('antrea-alert[status="danger"]')?.textContent)
+            .toContain('Destination port must be between 1 and 65535');
+    });
+
+    test.each([
+        { source: '', type: 'Service', destination: 'api' },
+        { source: '', type: 'IP', destination: '192.0.2.42' },
+        { source: '192.0.2.42', type: 'Pod', destination: '' },
+    ] as const)('rejects a live trace without a Pod ($type destination "$destination")', async ({
+        source, type, destination,
+    }) => {
+        const fetchMock = vi.fn();
+        vi.stubGlobal('fetch', fetchMock);
+        const page = await mount();
+        const root = page.shadowRoot!;
+        await setLive(page, true);
+        setInput(page, 'src', source);
+        selectDestinationType(page, type);
+        setInput(page, 'dst', destination);
+        root.querySelector('form')!.requestSubmit();
+        await page.updateComplete;
+
+        expect(fetchMock).not.toHaveBeenCalled();
+        const errors = root.querySelectorAll('antrea-alert[status="danger"] > div');
+        expect(Array.from(errors, error => error.textContent)).toEqual(['At least one of source and destination must be a Pod']);
+    });
+
+    test('submits on Enter with native validation and focuses the result heading', async () => {
+        const { fn, calls } = mockTraceflowFetch();
+        vi.stubGlobal('fetch', fn);
+        const page = await mount();
+        const root = page.shadowRoot!;
+        setInput(page, 'src', 'web');
+        setInput(page, 'dst', 'api');
+        setInput(page, 'src-port', '65536');
+        const pressEnter = () => root.querySelector('#dst')!
+            .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        pressEnter();
+        expect(calls).toHaveLength(0);
+
+        setInput(page, 'src-port', '0');
+        pressEnter();
+        await vi.waitFor(() => expect(root.activeElement?.id).toBe('traceflow-result-heading'));
+        expect(calls.filter(call => call.init?.method === 'POST')).toHaveLength(1);
+    });
+
+    test.each([
+        { results: [], message: 'No matching traffic was observed before the trace timed out.' },
+        { results: [{ node: 'sender', observations: [{ component: 'SpoofGuard', action: 'Forwarded' }] }],
+            message: 'The trace timed out before completing.' },
+    ])('describes a live timeout as "$message"', async ({ results, message }) => {
+        const { fn } = mockTraceflowFetch({ phase: 'Failed', reason: 'Traceflow timeout', results });
+        vi.stubGlobal('fetch', fn);
+        const page = await mount();
+        const root = page.shadowRoot!;
+        await setLive(page, true);
+        setInput(page, 'dst', 'api');
+        setInput(page, 'timeout', '37');
+        root.querySelector('form')!.requestSubmit();
+        await page.updateComplete;
+        expect(root.querySelector('antrea-alert[status="loading"]')?.textContent)
+            .toContain('Waiting for matching traffic, up to 37 s');
+        await vi.waitFor(() => expect(root.querySelector('antrea-alert[status="danger"]')?.textContent).toContain(message));
     });
 
     test('ignores a hidden invalid port when switching from TCP to ICMP', async () => {
