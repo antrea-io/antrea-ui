@@ -633,6 +633,21 @@ describe('AntreaTraceflowPage — building and submitting the Traceflow request'
         expect(calls.length).toBe(callsBeforeRemoval);
     });
 
+    test('focuses the source input when the Traceflow request fails', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 404 })));
+        const page = await mount();
+        const root = page.shadowRoot!;
+        setInput(page, 'src', 'missing-pod');
+        setInput(page, 'dst', 'api');
+        root.querySelector<HTMLInputElement>('#dst')!.focus();
+        root.querySelector('form')!.requestSubmit();
+
+        await vi.waitFor(() => expect(root.querySelector('antrea-alert[status="danger"]')?.textContent).toContain('404'));
+        const input = root.querySelector<HTMLInputElement>('#src')!;
+        expect(input.value).toBe('missing-pod');
+        expect(root.activeElement).toBe(input);
+    });
+
     test.each([
         { label: 'Edit', source: 'web' },
         { label: 'New Trace', source: '' },

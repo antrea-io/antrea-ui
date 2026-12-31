@@ -495,7 +495,7 @@ export class AntreaTraceflowPage extends SessionAwarePage {
         // rather than fixing them one at a time via repeated submit attempts.
         const errors: string[] = [];
 
-        // Keep these checks as a safeguard when Retrace reuses the validated form values.
+        // Back up native form validation, which a programmatically dispatched submit event bypasses.
         if (_proto !== 'ICMP') {
             if (_srcPort < 0 || _srcPort > 65535) errors.push('Source port must be between 0 and 65535');
             const minimumDstPort = _live ? 0 : 1;
@@ -643,6 +643,8 @@ export class AntreaTraceflowPage extends SessionAwarePage {
             // Keep text legible on first render. Explicit Fit can zoom out further.
             this._fitToView(.8);
             this.renderRoot.querySelector<HTMLElement>('#traceflow-result-heading')?.focus();
+        } else if (this._formError) {
+            await this._returnToForm(false);
         }
     }
 
